@@ -17,7 +17,7 @@ import { ymdKsa } from '../lib/dates.js';
 import { submitRequest, fixWindowOpen, fixOldestDate,
          fixCountInCycle, FIX_MAX_PER_CYCLE, FIX_WINDOW_DAYS } from '../lib/requests.js';
 import { fixCycleOf } from '../lib/request-windows.js';
-import { sourceRecordUid } from '../lib/attendance-sources.js';
+import { sourceRecordUid, missingInSlot } from '../lib/attendance-sources.js';
 
 const KIND_AR = {
   missingOut: 'نسيت تسجيل الانصراف',
@@ -75,7 +75,7 @@ export function openFixRequest(row, after) {
       <div class="field"><label for="fxTime">الوقت الصحيح *</label>
         <input id="fxTime" type="time"></div>
       <div class="field"><label for="fxIdx">رقم الجلسة</label>
-        <input id="fxIdx" type="number" min="1" max="12" value="1">
+        <input id="fxIdx" type="number" min="1" max="12" value="${kind === 'missingIn' ? missingInSlot(row.rec) + 1 : 1}">
         <div class="help">الأولى عادةً، إلا إن كان لك أكثر من دخول وخروج ذلك اليوم.</div></div>
     </div>
     <div class="field"><label for="fxReason">السبب *</label>

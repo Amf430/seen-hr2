@@ -115,6 +115,23 @@ export function sourceRecordUid(record, coll = 'zkAttendance') {
   return any?.rec?.employeeUid || record?.employeeUid || '';
 }
 
+/* أيّ جلسة يُكتب فيها «دخول» مُصحَّح ليوم نسيان بصمة الحضور (رقم من الصفر).
+
+   ⚠️ قرار ٢٠٢٦-١٢-٠٣: جسر الجهاز يحفظ بصمة الخروج الوحيدة في خانة `in`.
+   تصحيحٌ على الجلسة ٠ يكتب فوقها فيمسح وقت الخروج الحقيقي، ويتحوّل اليوم من
+   «نسيان دخول» إلى «نسيان خروج». لذلك يُكتب الدخول في أول جلسة خانة دخولها
+   فارغة، وإلا في جلسة جديدة — ويبقى للمسير أول بصمة وآخرها.
+
+   التصحيح يُكتب على zkAttendance (انظر requests.js)، فالفهرس يُقرأ من سجل
+   الجهاز الخام لا من السجل المدمج الذي تُعاد فيه بناء الجلسات. */
+export function missingInSlot(record, coll = 'zkAttendance') {
+  const raw = Array.isArray(record?.__sourceRecords) ? record.__sourceRecords : [];
+  const src = raw.length ? (raw.find((x) => x?.coll === coll)?.rec || null) : record;
+  const sessions = sessionsOfRecord(src);
+  const empty = sessions.findIndex((x) => !tsToDate(x?.in));
+  return Math.min(11, empty >= 0 ? empty : sessions.length);
+}
+
 /* حالة الحضور الحيّ ودلالة مصدره — نقيّة ولا تعرف Dashboard أو DOM.
 
    ⚠️ `both` لا تُستنتج من كون السجل `combined`: لا يدخل المصدر إلا إذا كان

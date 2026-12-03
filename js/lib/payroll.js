@@ -15,8 +15,8 @@
 
 import { getSettings } from './state.js';
 import { ymd } from './dates.js';
-import { resolveShift, shiftHours, shiftWindowFor, compensableMin } from './shifts.js';
-import { sessionsOf, dayBounds, recFor, permissionAuditNote } from './attendance.js';
+import { resolveShift, shiftHours, shiftWindowFor, checkInWindow, compensableMin } from './shifts.js';
+import { sessionsOf, dayBounds, noValidCheckIn, recFor, permissionAuditNote } from './attendance.js';
 import { requestBelongsToEmployee } from './permission-link.js';
 import { permissionWorkTime, permissionIntervalsLabel } from './permission-work-time.js';
 import { missingPunchPenaltyState } from './attendance-pipeline.js';
@@ -86,12 +86,19 @@ export function computePayroll(cyc, users, requests, recs, opts = {}) {
       const ss = sessionsOf(rec);
       const penalty = missingPunchPenaltyState(rec);
       const penaltyMin = penalty.minutes;
-      const penalizedMissingIn = penalty.byField.in > 0 && rec?.missedCheckIn === true;
+      /* ⚠️ يوم أول بصمة فيه بعد إغلاق نافذة الحضور يعامَل معاملة «انصراف بلا
+         دخول» المعلَّم (قرار ٢٠٢٦-١٢-٠٣) — لكن **فقط حين يعتمد الأدمن خصماً
+         إدارياً له**. بلا خصم معتمد تبقى معاملة المسير السابقة حرفياً، فهذا
+         التغيير لا يحرّك ريالاً واحداً في أي مسير قائم بنفسه. */
+      const cw = checkInWindow(d, sh);
+      const noValidIn = noValidCheckIn(ss, cw ? cw.closesAt : null);
+      const penalizedMissingIn = penalty.byField.in > 0
+        && (rec?.missedCheckIn === true || noValidIn);
       /* ⚠️ حدّا اليوم لا مزاوجة الجلسات: بصمة مكرّرة أو منسيّة كانت تقلب دور
          كل بصمة بعدها، فتصير بصمة الانصراف «دخولاً» مفتوحاً — يُحسب اليوم
          «نسيان بصمة الخروج» ويُخصم على خروج مبكر لم يقع. انظر dayBounds. */
       const { firstIn, lastOut, spanSecs } = dayBounds(ss,
-        penalizedMissingIn ? { missedCheckIn: true } : {});
+        penalizedMissingIn ? { missedCheckIn: true, noValidIn } : {});
       const win = shiftWindowFor(d, sh);
       const permissionEffect = permissionWorkTime({
         requests,

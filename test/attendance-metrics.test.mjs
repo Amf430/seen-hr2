@@ -1,5 +1,5 @@
 import { attendanceDistribution, attendanceMetrics,
-         dayBounds } from '../js/lib/attendance-metrics.js';
+         dayBounds, noValidCheckIn } from '../js/lib/attendance-metrics.js';
 import { attendanceDerivedSourcesReady,
          attendanceExportAvailable } from '../js/lib/attendance-export-state.js';
 
@@ -39,6 +39,39 @@ b = dayBounds([
 ]);
 eq('سلوك بصمات الجهاز غير المنتظمة محفوظ', ['09:50', '18:00'],
    [b.firstIn.toTimeString().slice(0, 5), b.lastOut.toTimeString().slice(0, 5)]);
+
+console.log('\n\x1b[1m═══ أول بصمة بعد إغلاق نافذة الحضور (قرار ٢٠٢٦-١٢-٠٣) ═══\x1b[0m');
+
+/* وردية ٠٩:٠٠–١٨:٠٠ → النافذة تُغلق ١٣:٠٠ */
+const closes = at('13:00');
+const hm5 = (d) => (d ? d.toTimeString().slice(0, 5) : null);
+
+eq('بصمة جهاز وحيدة ٦ المساء (محفوظة دخولاً) = لا دخول صالح', true,
+   noValidCheckIn([{ in: at('18:00'), out: null }], closes));
+eq('بصمة وحيدة قبل الإغلاق تبقى دخولاً', false,
+   noValidCheckIn([{ in: at('12:30'), out: null }], closes));
+eq('بصمة في لحظة الإغلاق نفسها تبقى دخولاً — نفس حدّ زرّ الجوال', false,
+   noValidCheckIn([{ in: at('13:00'), out: null }], closes));
+eq('دخول ٩ وخروج ٦ — يوم عادي لا يتأثر', false,
+   noValidCheckIn([{ in: at('09:00'), out: at('18:00') }], closes));
+eq('دمج الجهاز والجوال بعد الإغلاق (دخول ١٨:٠٠ + خروج ١٨:٠١) = لا دخول صالح', true,
+   noValidCheckIn([{ in: at('18:00'), out: at('18:01') }], closes));
+eq('خروج جوال معلّم بلا دخول بعد الإغلاق = لا دخول صالح', true,
+   noValidCheckIn([{ in: null, out: at('18:00') }], closes));
+eq('يوم راحة (بلا نافذة) لا يُقيَّد', false,
+   noValidCheckIn([{ in: at('18:00'), out: null }], null));
+eq('يوم بلا بصمات = لا حكم', false, noValidCheckIn([], closes));
+
+b = dayBounds([{ in: at('18:00'), out: null }], { noValidIn: true });
+eq('noValidIn: البصمة الوحيدة تصير خروجاً بلا دخول', [null, '18:00', 0, true],
+   [b.firstIn, hm5(b.lastOut), b.spanSecs, b.hasAttendanceEvidence]);
+
+b = dayBounds([{ in: at('18:00'), out: at('18:01') }], { noValidIn: true });
+eq('noValidIn: آخر بصمة هي الخروج', [null, '18:01'], [b.firstIn, hm5(b.lastOut)]);
+
+b = dayBounds([{ in: at('18:00'), out: null }]);
+eq('بلا noValidIn يبقى السلوك القديم حرفياً (دخول بلا خروج)', ['18:00', null],
+   [hm5(b.firstIn), b.lastOut]);
 
 console.log('\n\x1b[1m═══ توزيع حالات الدورة ═══\x1b[0m');
 
