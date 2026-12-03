@@ -31,7 +31,10 @@ export const ACCOUNTS = [
   { key:'manager', phone:'0500000002', pass:'Test12345!', name:'فهد العتيبي',
     role:'manager',  department:'المبيعات',        jobTitle:'مدير المبيعات', empId:'M001', salary:14000 },
   { key:'employee',phone:'0500000003', pass:'Test12345!', name:'سالم القحطاني',
-    role:'employee', department:'المبيعات',        jobTitle:'مندوب مبيعات',  empId:'E001', salary:9000 }
+    role:'employee', department:'المبيعات',        jobTitle:'مندوب مبيعات',  empId:'E001', salary:9000 },
+  /* زميل في الفريق الآخر — لتجربة تبديل الورديات (rotation.js) */
+  { key:'employee2',phone:'0500000004', pass:'Test12345!', name:'خالد الشهري',
+    role:'employee', department:'المبيعات',        jobTitle:'مندوب مبيعات',  empId:'E002', salary:8500 }
 ];
 const emailOf = (a) => a.phone + DOMAIN;
 
@@ -107,9 +110,16 @@ async function main() {
     await set('settings/config', {
       shifts: WEEK,
       departments: [
-        { name:'المبيعات', manager: uids.manager },
-        { name:'الموارد البشرية', manager: uids.admin },
-        { name:'المالية', manager: '' }
+        { id:'d-sales', name:'المبيعات', manager: uids.manager, managerUid: uids.manager },
+        { id:'d-hr', name:'الموارد البشرية', manager: uids.admin, managerUid: uids.admin },
+        { id:'d-fin', name:'المالية', manager: '', managerUid: '' }
+      ],
+      /* خطتا المبيعات: صباحي ٩–٦ ومسائي ٢–١٠ — تُوزَّعان بالدورة من «الأقسام» */
+      shiftPlans: [
+        { id:'plan_am', name:'صباحي', active:true, days: Object.fromEntries([0,1,2,3,4,6].map((d) =>
+          [d, { type:'morning', start:'09:00', end:'18:00' }]).concat([[5, { type:'off', start:'', end:'' }]])) },
+        { id:'plan_pm', name:'مسائي', active:true, days: Object.fromEntries([0,1,2,3,4,6].map((d) =>
+          [d, { type:'evening', start:'14:00', end:'22:00' }]).concat([[5, { type:'off', start:'', end:'' }]])) }
       ],
       dateExceptions: [{ date: ymd(shift(3)), type:'off', label:'إجازة اليوم الوطني' }],
       branches: [

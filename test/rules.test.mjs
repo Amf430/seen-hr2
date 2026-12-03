@@ -41,6 +41,7 @@ await env.withSecurityRulesDisabled(async (ctx) => {
   await setDoc(doc(db, 'users/finMgrU'),{ name: 'نورة', role: 'manager', status: 'active', department: 'المالية', empId: '107' });
   await setDoc(doc(db, 'users/finU'),   { name: 'ناصر', role: 'employee', status: 'active', department: 'المالية', empId: '105' });
   await setDoc(doc(db, 'users/suspU'),  { name: 'معلّق', role: 'employee', status: 'suspended', department: 'المبيعات', empId: '104' });
+  await setDoc(doc(db, 'users/remoteU'),{ name: 'رامي', role: 'employee', status: 'active', department: 'المبيعات', empId: '108', workMode: 'remote' });
   await setDoc(doc(db, 'settings/config'), { branches: [], leaveTypes: [], company: { lat: 21.5, lng: 39.1, radius: 500 },
     departments: [
       { id: 'sales', name: 'المبيعات', managerUid: 'mgrU' },
@@ -101,6 +102,7 @@ const finMgr   = env.authenticatedContext('finMgrU').firestore();
 const fin      = env.authenticatedContext('finU').firestore();
 const admin    = env.authenticatedContext('adminU').firestore();
 const susp     = env.authenticatedContext('suspU').firestore();
+const remote   = env.authenticatedContext('remoteU').firestore();  // workMode: 'remote'
 const anon     = env.unauthenticatedContext().firestore();
 
 /* ⚠️ تواريخ نسبية لا ثابتة. القواعد الجديدة تقارن التاريخ بـ request.time
@@ -665,6 +667,13 @@ await check('admin writes auditLog',                  true,  () => addDoc(collec
 await check('admin reads auditLog',                   true,  () => getDocs(collection(admin, 'auditLog')));
 await check('admin reads zkAttendance',               true,  () => getDocs(collection(admin, 'zkAttendance')));
 await check('admin deletes a request',                true,  () => deleteDoc(doc(admin, 'requests/permOfEmp')));
+
+/* ⚠️ «admin edits salary and geofence» أعلاه يضع empU على workMode:'remote'،
+   والقاعدة صارت تشترط صورة على كل بصمة لمن هو «من أي مكان». بقيّة أقسام
+   الحضور تختبر الموظف العادي، فنعيده onsite هنا — وإلا رُفضت كلها لغياب
+   الصورة لا لما تختبره. اختبارات الصورة نفسها في القسم ١١ على remoteU. */
+await env.withSecurityRulesDisabled(async (c) =>
+  updateDoc(doc(c.firestore(), 'users/empU'), { workMode: 'onsite' }));
 
 console.log('\n\x1b[1m═══ 8. MULTI-SESSION CHECK-OUT / CHECK-IN ═══\x1b[0m');
 /* يحاكي doAttendance حرفياً: يقرأ الوثيقة من السيرفر أولاً ثم يبني عليها.
@@ -1737,6 +1746,201 @@ await check('someone else records it for them', false,
   () => setDoc(doc(emp2, 'attendance/empU_' + ymdKsa()), outOnly()));
 await check('for a past date', false,
   () => setDoc(doc(emp, 'attendance/empU_2026-01-10'), outOnly({ date: '2026-01-10' })));
+
+/* ═══ صورة «من أي مكان» — قرار المالك ٢٠٢٦-١١-٠٢ ═══
+
+   من workMode له 'remote' لا يسجّل حضوراً ولا انصرافاً إلا وصورته في نفس
+   الدفعة (writeBatch) وبطابع الخادم نفسه. الشرط على ملف الموظف لا على ما
+   تدّعيه وثيقة الحضور، وغياب workMode يبقى سلوك اليوم.
+
+   ⚠️ الصورة إنشاء فقط، فكل محاولة تترك صورة خلفها تُنظَّف قبل التالية —
+   وإلا صار «الإنشاء المشروع» تعديلاً مرفوضاً لسبب لا علاقة له بالقاعدة. */
+console.log('\n\x1b[1m═══ 11. صورة «من أي مكان» ═══\x1b[0m');
+
+const rDate = ymdKsa();
+const rAttRef = () => doc(remote, `attendance/remoteU_${rDate}`);
+const rPhotoRef = (idx, kind) => doc(remote, `attendancePhotos/remoteU_${rDate}_${idx}_${kind}`);
+const rPhoto = (idx, kind) => photo({
+  employeeUid: 'remoteU', employeeName: 'رامي', sessionIdx: idx, kind
+});
+const rAtt = (over = {}) => attDoc({
+  employeeUid: 'remoteU', employeeName: 'رامي', employeeEmpId: '108',
+  workMode: 'remote', branchId: 'remote', branchName: 'عن بُعد', ...over
+});
+const withPhoto = (idx, kind, attData) => {
+  const b = writeBatch(remote);
+  b.set(rPhotoRef(idx, kind), rPhoto(idx, kind));
+  b.set(rAttRef(), attData, { merge: true });
+  return b.commit();
+};
+const rClean = (...paths) => env.withSecurityRulesDisabled(async (c) => {
+  for (const p of paths) await deleteDoc(doc(c.firestore(), p));
+});
+const rPhotoPath = (idx, kind) => `attendancePhotos/remoteU_${rDate}_${idx}_${kind}`;
+const rOpenIn = async () => (await getDoc(rAttRef())).data().sessions;
+
+await check('remote check-in WITHOUT a photo', false,
+  () => setDoc(rAttRef(), rAtt(), { merge: true }));
+await check('⚠️ claiming onsite on the record does not exempt', false,
+  () => setDoc(rAttRef(), rAtt({ workMode: 'onsite', branchId: 'main', branchName: 'المقر' }), { merge: true }));
+await check('⚠️ photo uploaded in an EARLIER write', false, async () => {
+  await setDoc(rPhotoRef(0, 'in'), rPhoto(0, 'in'));
+  return setDoc(rAttRef(), rAtt(), { merge: true });
+});
+await rClean(rPhotoPath(0, 'in'));
+await check('photo of the wrong kind in the batch', false,
+  () => withPhoto(0, 'out', rAtt()));
+await rClean(rPhotoPath(0, 'out'));
+await check('photo for another session index', false,
+  () => withPhoto(1, 'in', rAtt()));
+await rClean(rPhotoPath(1, 'in'));
+await check('remote check-in WITH its photo in the batch', true,
+  () => withPhoto(0, 'in', rAtt()));
+
+await check('remote check-out WITHOUT a photo', false, async () => {
+  const s = await rOpenIn();
+  return setDoc(rAttRef(), { sessions: [{ ...s[0], out: Timestamp.now() }] }, { merge: true });
+});
+await check('remote check-out WITH its photo in the batch', true, async () => {
+  const s = await rOpenIn();
+  return withPhoto(0, 'out', { sessions: [{ ...s[0], out: Timestamp.now() }] });
+});
+
+await check('second remote check-in WITHOUT a photo', false, async () => {
+  const s = await rOpenIn();
+  return setDoc(rAttRef(), { sessions: [...s, session()] }, { merge: true });
+});
+await check('second remote check-in WITH its photo', true, async () => {
+  const s = await rOpenIn();
+  return withPhoto(1, 'in', { sessions: [...s, session()] });
+});
+
+/* الانصراف بلا دخول — نفس الشرط على صورة 'out' */
+await rClean(`attendance/remoteU_${rDate}`, rPhotoPath(0, 'out'));
+const rOutOnly = () => rAtt({ missedCheckIn: true,
+  sessions: [{ in: null, out: Timestamp.now(), source: 'web' }] });
+await check('remote departure-only WITHOUT a photo', false,
+  () => setDoc(rAttRef(), rOutOnly()));
+await check('remote departure-only WITH its photo', true,
+  () => withPhoto(0, 'out', rOutOnly()));
+
+/* غياب workMode ⇒ onsite ⇒ سلوك اليوم: لا صورة مطلوبة */
+await check('employee with no workMode clocks in without a photo', true,
+  () => setDoc(doc(fin, `attendance/finU_${rDate}`), attDoc({
+    employeeUid: 'finU', employeeName: 'ناصر', employeeEmpId: '105', department: 'المالية'
+  })));
+
+/* ═══ تبديل يوم بين زميلين (shiftSwaps) ═══ */
+console.log('\n\x1b[1m═══ SHIFT SWAPS ═══\x1b[0m');
+
+await env.withSecurityRulesDisabled(async (ctx) => {
+  await setDoc(doc(ctx.firestore(), 'settings/config'), { branches: [], leaveTypes: [], company: { lat: 21.5, lng: 39.1, radius: 500 },
+    departments: [
+      { id: 'sales', name: 'المبيعات', managerUid: 'mgrU', rotation: {
+        planA: 'plan_am', planB: 'plan_pm', startWeek: '2026-12-06',
+        members: { empU: { team: 'A', name: 'سالم' }, remoteU: { team: 'A', name: 'رامي' },
+          emp2U: { team: 'B', name: 'خالد' }, suspU: { team: 'B', name: 'معلّق' } } } },
+      { id: 'finance', name: 'المالية', managerUid: 'finMgrU' }
+    ] });
+});
+const swDate = dRel(3);
+const swapDoc = (over = {}) => ({
+  date: swDate, departmentId: 'sales', departmentIndex: 0, department: 'المبيعات',
+  requesterUid: 'empU', requesterName: 'سالم', partnerUid: 'emp2U', partnerName: 'خالد',
+  parties: ['empU', 'emp2U'], note: '', status: 'pendingPartner',
+  createdAt: serverTimestamp(), updatedAt: serverTimestamp(), partnerAt: null,
+  reviewedByUid: '', reviewedByName: '', reviewedAt: null, rejectReason: '', ...over
+});
+const swSeed = async (id, over = {}) => env.withSecurityRulesDisabled(async (ctx) =>
+  setDoc(doc(ctx.firestore(), `shiftSwaps/${id}`), { ...swapDoc(over), createdAt: Timestamp.now(), updatedAt: Timestamp.now() }));
+
+await check('employee requests a swap with the other team', true,
+  () => setDoc(doc(emp, 'shiftSwaps/sw1'), swapDoc()));
+await check('swap with a teammate from the SAME team', false,
+  () => setDoc(doc(emp, 'shiftSwaps/sw2'), swapDoc({ partnerUid: 'remoteU', partnerName: 'رامي', parties: ['empU', 'remoteU'] })));
+await check('swap with someone outside the rotation', false,
+  () => setDoc(doc(emp, 'shiftSwaps/sw3'), swapDoc({ partnerUid: 'mgrU', partnerName: 'فهد', parties: ['empU', 'mgrU'] })));
+await check('swap with a suspended colleague', false,
+  () => setDoc(doc(emp, 'shiftSwaps/sw4'), swapDoc({ partnerUid: 'suspU', partnerName: 'معلّق', parties: ['empU', 'suspU'] })));
+await check('requester outside the rotation (finance employee)', false,
+  () => setDoc(doc(fin, 'shiftSwaps/sw5'), swapDoc({ requesterUid: 'finU', requesterName: 'ناصر',
+    department: 'المالية', departmentId: 'finance', departmentIndex: 1, parties: ['finU', 'emp2U'] })));
+await check('impersonating another requester', false,
+  () => setDoc(doc(emp2, 'shiftSwaps/sw6'), swapDoc()));
+await check('swap for a past day', false,
+  () => setDoc(doc(emp, 'shiftSwaps/sw7'), swapDoc({ date: dRel(-1) })));
+await check('swap more than 60 days ahead', false,
+  () => setDoc(doc(emp, 'shiftSwaps/sw8'), swapDoc({ date: dRel(61) })));
+await check('created already approved', false,
+  () => setDoc(doc(emp, 'shiftSwaps/sw9'), swapDoc({ status: 'approved' })));
+await check('wrong partner name (not from settings)', false,
+  () => setDoc(doc(emp, 'shiftSwaps/sw10'), swapDoc({ partnerName: 'اسم مزوّر' })));
+await check('parties not matching the two uids', false,
+  () => setDoc(doc(emp, 'shiftSwaps/sw11'), swapDoc({ parties: ['empU', 'emp2U', 'finU'] })));
+await check('note longer than 200', false,
+  () => setDoc(doc(emp, 'shiftSwaps/sw12'), swapDoc({ note: 'x'.repeat(201) })));
+await check('extra field', false,
+  () => setDoc(doc(emp, 'shiftSwaps/sw13'), swapDoc({ planOverride: 'plan_am' })));
+
+/* القراءة */
+await check('partner reads the swap', true, () => getDoc(doc(emp2, 'shiftSwaps/sw1')));
+await check('outsider employee cannot read it', false, () => getDoc(doc(fin, 'shiftSwaps/sw1')));
+await check('same-team colleague not a party cannot read it', false, () => getDoc(doc(remote, 'shiftSwaps/sw1')));
+await check('employee lists own swaps (array-contains)', true,
+  () => getDocs(query(collection(emp2, 'shiftSwaps'), where('parties', 'array-contains', 'emp2U'))));
+await check('employee lists ALL swaps', false, () => getDocs(collection(emp, 'shiftSwaps')));
+await check('manager lists own department swaps', true,
+  () => getDocs(query(collection(mgr, 'shiftSwaps'), where('department', '==', 'المبيعات'))));
+await check('other manager lists sales swaps', false,
+  () => getDocs(query(collection(finMgr, 'shiftSwaps'), where('department', '==', 'المبيعات'))));
+
+/* دورة الحالة */
+await check('requester cannot accept on behalf of partner', false,
+  () => updateDoc(doc(emp, 'shiftSwaps/sw1'), { status: 'pendingManager', partnerAt: serverTimestamp(), updatedAt: serverTimestamp() }));
+await check('manager cannot approve before partner accepts', false,
+  () => updateDoc(doc(mgr, 'shiftSwaps/sw1'), { status: 'approved', reviewedByUid: 'mgrU', reviewedByName: 'فهد',
+    reviewedAt: serverTimestamp(), rejectReason: '', updatedAt: serverTimestamp() }));
+await check('partner cannot jump straight to approved', false,
+  () => updateDoc(doc(emp2, 'shiftSwaps/sw1'), { status: 'approved', partnerAt: serverTimestamp(), updatedAt: serverTimestamp() }));
+await check('partner accepts', true,
+  () => updateDoc(doc(emp2, 'shiftSwaps/sw1'), { status: 'pendingManager', partnerAt: serverTimestamp(), updatedAt: serverTimestamp() }));
+await check('partner cannot change the date while accepting', false,
+  () => updateDoc(doc(emp2, 'shiftSwaps/sw1'), { date: dRel(4), updatedAt: serverTimestamp() }));
+const approve = (by, uid, name) => updateDoc(doc(by, 'shiftSwaps/sw1'), { status: 'approved', reviewedByUid: uid,
+  reviewedByName: name, reviewedAt: serverTimestamp(), rejectReason: '', updatedAt: serverTimestamp() });
+await check('requester cannot approve', false, () => approve(emp, 'empU', 'سالم'));
+await check('another sales manager (not the named one) cannot approve', false, () => approve(mgr2, 'mgr2U', 'ماجد'));
+await check('finance manager cannot approve', false, () => approve(finMgr, 'finMgrU', 'نورة'));
+await check('named department manager approves', true, () => approve(mgr, 'mgrU', 'فهد'));
+await check('approved swap cannot be cancelled', false,
+  () => updateDoc(doc(emp, 'shiftSwaps/sw1'), { status: 'cancelled', updatedAt: serverTimestamp() }));
+await check('approved swap cannot be deleted even by admin', false, () => deleteDoc(doc(admin, 'shiftSwaps/sw1')));
+await check('admin cannot reopen an approved swap', false,
+  () => updateDoc(doc(admin, 'shiftSwaps/sw1'), { status: 'rejected', reviewedByUid: 'adminU', reviewedByName: 'المدير',
+    reviewedAt: serverTimestamp(), rejectReason: '', updatedAt: serverTimestamp() }));
+
+await swSeed('swD');
+await check('partner declines', true,
+  () => updateDoc(doc(emp2, 'shiftSwaps/swD'), { status: 'declined', partnerAt: serverTimestamp(), updatedAt: serverTimestamp() }));
+await swSeed('swC', { status: 'pendingManager' });
+await check('partner cannot cancel (only requester)', false,
+  () => updateDoc(doc(emp2, 'shiftSwaps/swC'), { status: 'cancelled', updatedAt: serverTimestamp() }));
+await check('requester withdraws a pending swap', true,
+  () => updateDoc(doc(emp, 'shiftSwaps/swC'), { status: 'cancelled', updatedAt: serverTimestamp() }));
+await swSeed('swA', { status: 'pendingManager' });
+await check('admin may approve when needed', true, () => updateDoc(doc(admin, 'shiftSwaps/swA'), { status: 'approved',
+  reviewedByUid: 'adminU', reviewedByName: 'المدير', reviewedAt: serverTimestamp(), rejectReason: '', updatedAt: serverTimestamp() }));
+await swSeed('swR', { status: 'pendingManager' });
+await check('manager reason over 200 chars', false, () => updateDoc(doc(mgr, 'shiftSwaps/swR'), { status: 'rejected',
+  reviewedByUid: 'mgrU', reviewedByName: 'فهد', reviewedAt: serverTimestamp(), rejectReason: 'x'.repeat(201), updatedAt: serverTimestamp() }));
+await check('manager rejects with a reason', true, () => updateDoc(doc(mgr, 'shiftSwaps/swR'), { status: 'rejected',
+  reviewedByUid: 'mgrU', reviewedByName: 'فهد', reviewedAt: serverTimestamp(), rejectReason: 'ضغط عمل', updatedAt: serverTimestamp() }));
+await swSeed('swM', { status: 'pendingManager', requesterUid: 'mgrU', requesterName: 'فهد', parties: ['mgrU', 'emp2U'] });
+await check('manager cannot approve a swap he is party to', false, () => updateDoc(doc(mgr, 'shiftSwaps/swM'), { status: 'approved',
+  reviewedByUid: 'mgrU', reviewedByName: 'فهد', reviewedAt: serverTimestamp(), rejectReason: '', updatedAt: serverTimestamp() }));
+await check('suspended employee cannot request', false,
+  () => setDoc(doc(susp, 'shiftSwaps/swS'), swapDoc({ requesterUid: 'suspU', requesterName: 'معلّق', partnerUid: 'empU',
+    partnerName: 'سالم', parties: ['suspU', 'empU'] })));
 
 console.log(`\n\x1b[1m═══ RESULT: ${pass} passed, ${fail} failed ═══\x1b[0m`);
 if (failures.length) { console.log('\nFAILURES:'); failures.forEach((f) => console.log('  • ' + f)); }

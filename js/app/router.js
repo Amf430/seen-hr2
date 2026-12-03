@@ -41,6 +41,7 @@ import * as taskTemplates from '../pages/settings/task-templates.js';
 import * as attendanceLog  from '../pages/attendance-log.js';
 import * as attendanceReports from '../pages/attendance-reports.js';
 import * as weeklyRoster   from '../pages/weekly-roster.js';
+import * as shiftSwaps     from '../pages/shift-swaps.js';
 import * as payroll        from '../pages/payroll.js';
 import * as monthly        from '../pages/monthly.js';
 import * as reports        from '../pages/reports.js';
@@ -78,6 +79,7 @@ const RENDERERS = {
   attendance:     (v, t) => attendanceLog.render(v, t, { coll: 'attendance',   isDevice: false }),
   'attendance-reports': attendanceReports.render,
   'weekly-roster': weeklyRoster.render,
+  swaps:          shiftSwaps.render,
   zklog:          (v, t) => attendanceLog.render(v, t, { coll: 'zkAttendance', isDevice: true  }),
   payroll:        payroll.render,
   monthly:        monthly.render,

@@ -33,7 +33,7 @@ import { attendanceExport, attendanceReportExport, payrollExport, teamPerfExport
 import { teamSummaryOf, teamExportRows } from '../../js/lib/team-stats.js';
 import { payrollTotals } from '../../js/lib/payroll-view.js';
 import { dayWork } from '../../js/pages/attend.js';
-import { compress } from '../../js/lib/photo.js';
+import { encodeJpeg, capturePhoto } from '../../js/lib/photo.js';
 import { permWindowOpen, permOldestDate } from '../../js/lib/requests.js';
 import { mergeAttendanceSources, selectPayrollAttendance } from '../../js/lib/attendance-sources.js';
 import { attendanceMetrics } from '../../js/lib/attendance-metrics.js';
@@ -44,6 +44,7 @@ import {
   ATTENDANCE_REPORT_SOURCE, attendanceReportRows, reportPayrollSource
 } from '../../js/lib/attendance-report.js';
 import { clearApprovedRosterEntries, setApprovedRosterEntries } from '../../js/lib/weekly-roster.js';
+import { setApprovedSwaps, clearApprovedSwaps } from '../../js/lib/rotation.js';
 import { rosterTimeRangeHtml, rosterTimeRangeText } from '../../js/pages/weekly-roster.js';
 import * as attendanceReportsPage from '../../js/pages/attendance-reports.js';
 import { openMissingPunchPenalty } from '../../js/components/adjust-modal.js';
@@ -866,6 +867,20 @@ group('٣-هـ. خصم إداري موثّق للبصمة الناقصة');
   eq('Reverse append-only يلغي الأثر المالي', 0,
     computePayroll(CYC,[EMP],[],reversed,{config})[0].missingPunchPenaltyMin);
 
+  /* قرار ٢٠٢٦-١٢-٠٣: بصمة جهاز وحيدة بعد إغلاق النافذة (١٢:٠٠ لوردية ٨–١٦).
+     الجسر يحفظها «دخولاً»، والمسير بلا خصم إداري يبقى كما كان حرفياً. */
+  const lone={employeeUid:'e1',employeeName:'سالم',date:D,
+    sessions:[{in:at(D,'16:00'),out:null,source:'device'}]};
+  const loneRaw=fullMonth({[D]:lone});
+  const lonePay=computePayroll(CYC,[EMP],[],
+    adjustedPayrollAttendance([EMP],config,loneRaw,[],[]),{config})[0];
+  eq('بصمة بعد الإغلاق بلا خصم إداري: المسير كما كان حرفياً', [480,0],
+    [lonePay.lateMin,lonePay.missingPunchPenaltyMin]);
+  const lonePen=computePayroll(CYC,[EMP],[],
+    adjustedPayrollAttendance([EMP],config,loneRaw,[],[penaltyAdj('in',60)]),{config})[0];
+  eq('بصمة بعد الإغلاق + خصم ساعة: الخصم المعتمد وحده بلا تأخير مستنتج', [0,60,37.5],
+    [lonePen.lateMin,lonePen.missingPunchPenaltyMin,+lonePen.dedHours.toFixed(2)]);
+
   const penaltyDay=buildDailyStatus(CYC,[EMP],[],prepared2).find((r)=>r.dateStr===D);
   const penaltyReport=attendanceReportRows([penaltyDay])[0];
   eq('التقرير يفصل الخصم عن الملاحظة ويبقي raw ناقصاً', {
@@ -1027,6 +1042,26 @@ const statusOf = (recs, reqs=[]) => {
   eq('المصدر الموحد يطبق التصحيح قبل التصنيف والمؤشرات', ['present',100,100],
      [truth.cls, attendanceMetrics([truth]).attendanceRate,
        attendanceMetrics([truth]).commitmentRate]);
+
+  /* قرار ٢٠٢٦-١٢-٠٣: أول بصمة بعد إغلاق نافذة الحضور (١٢:٠٠) ليست دخولاً */
+  const D6='2026-06-01';
+  const loneDev = { employeeUid:'e1', date:D6, sessions:[{ in:at(D6,'16:00'), out:null }] };
+  const ld = statusOf([loneDev])[D6];
+  eq('بصمة جهاز وحيدة ٤ العصر = نسيان بصمة الحضور وخروج ١٦:٠٠',
+     ['missingIn', null, '16:00'], [ld.cls, ld.firstIn, hm(ld.lastOut)]);
+  const lateIn = statusOf([{ employeeUid:'e1', date:D6, sessions:[{ in:at(D6,'11:30'), out:null }] }])[D6];
+  eq('بصمة وحيدة قبل الإغلاق تبقى دخولاً (نسيان خروج)', 'missing', lateIn.cls);
+  const merged = statusOf([{ employeeUid:'e1', date:D6,
+    sessions:[{ in:at(D6,'16:00'), out:at(D6,'16:01') }] }])[D6];
+  eq('دمج الجهاز والجوال بعد الإغلاق = نسيان الحضور وآخر بصمة خروج',
+     ['missingIn', '16:01'], [merged.cls, hm(merged.lastOut)]);
+  /* التصحيح في الجلسة الجديدة (missingInSlot = 1) لا فوق البصمة المحفوظة دخولاً */
+  const loneFixed = statusOf(applyAll([loneDev], [{
+    employeeUid:'e1', date:D6, sessionIdx:1, field:'in',
+    value:at(D6,'08:00'), at:{ toMillis:()=>1 }
+  }]))[D6];
+  eq('تصحيح الدخول في جلسة جديدة يعيد اليوم حاضراً ٨:٠٠ → ١٦:٠٠',
+     ['present', '08:00', '16:00'], [loneFixed.cls, hm(loneFixed.firstIn), hm(loneFixed.lastOut)]);
 
   const approvedAdj = (field, value, over={}) => ({
     employeeUid:'e1', employeeName:'سالم', date:'2026-06-01', coll:'zkAttendance',
@@ -1245,7 +1280,7 @@ const loadImg = (src) => new Promise((res, rej) => {
   i.onerror = () => rej(new Error('img-load-failed'));
   i.src = src;
 });
-async function imgFile(w, h) {
+function imgCanvas(w, h) {
   const cv = document.createElement('canvas'); cv.width = w; cv.height = h;
   const c = cv.getContext('2d');
   const g = c.createLinearGradient(0,0,w,h);
@@ -1253,11 +1288,10 @@ async function imgFile(w, h) {
   c.fillStyle = g; c.fillRect(0,0,w,h);
   c.fillStyle = '#fff'; c.font = Math.round(h/8)+'px sans-serif';
   c.fillText('LOC', w/6, h/2);
-  const blob = await new Promise(r => cv.toBlob(r, 'image/jpeg', 0.95));
-  return new File([blob], 'shot.jpg', { type:'image/jpeg' });
+  return cv;
 }
 {
-  const dataUrl = await compress(await imgFile(4000, 3000));
+  const dataUrl = encodeJpeg(imgCanvas(4000, 3000), 4000, 3000);
   eq('الصورة تُضغط إلى JPEG', true, dataUrl.startsWith('data:image/jpeg'));
   eq('وتبقى دون حدّ القاعدة (٢٤٠ ألف حرف)', true, dataUrl.length < 240000);
   const img = await loadImg(dataUrl);
@@ -1265,14 +1299,104 @@ async function imgFile(w, h) {
   eq('ونسبتها محفوظة (٤:٣ ⇒ ٤٨٠)', 480, img.height);
 }
 {
-  const img = await loadImg(await compress(await imgFile(320, 240)));
+  const img = await loadImg(encodeJpeg(imgCanvas(320, 240), 320, 240));
   eq('الصورة الأصغر من ٦٤٠ لا تُكبَّر', 320, img.width);
 }
 {
+  /* videoWidth يبقى صفراً حتى يصل أول إطار من البثّ */
   let threw = null;
-  try { await compress(new File([new Uint8Array([1,2,3])], 'x.jpg', { type:'image/jpeg' })); }
+  try { encodeJpeg(imgCanvas(10, 10), 0, 0); }
   catch (e) { threw = e.message; }
-  eq('ملف غير صالح يرمي photo-unreadable', 'photo-unreadable', threw);
+  eq('إطار بلا أبعاد (الكاميرا لم تجهز) يرمي photo-unreadable', 'photo-unreadable', threw);
+}
+
+/* ══ الالتقاط الحيّ — قرار المالك ٢٠٢٦-١١-٠٢: لا صورة من الاستوديو ══
+   ⚠️ waitFor بمهلة لا انتظارٌ مفتوح: بثٌّ لا يصل يجب أن يُفشل الاختبار لا
+   أن يعلّق المجموعة بلا نتيجة. */
+const waitFor = async (cond, ms = 4000) => {
+  const t0 = Date.now();
+  while (Date.now() - t0 < ms) { if (cond()) return true; await new Promise(r => setTimeout(r, 50)); }
+  return false;
+};
+const act = (m, a) => m.querySelector(`[data-act="${a}"]`);
+{
+  /* متصفح داخل تطبيق بلا getUserMedia */
+  Object.defineProperty(navigator, 'mediaDevices', { value: undefined, configurable: true });
+  const pr = capturePhoto();
+  const m = document.querySelector('.modal');
+  eq('متصفح بلا كاميرا حيّة يُطلب منه Safari أو Chrome', true,
+    /Safari/.test(m.textContent) && /Chrome/.test(m.textContent));
+  eq('ولا يُعرض عليه زرّ فتح الكاميرا', true, act(m, 'open').hidden);
+  eq('ولا حقل ملف بديل في النافذة', null, m.querySelector('input'));
+  act(m, 'cancel').click();
+  eq('والإلغاء يُرجع null فلا تُكتب بصمة', null, await pr);
+  delete navigator.mediaDevices;
+}
+{
+  /* كاميرا مزيّفة: بثّ من canvas يتحرّك — يمرّ بالمسار الحقيقي كاملاً */
+  const src = imgCanvas(800, 600);
+  const tick = setInterval(() => src.getContext('2d').fillRect(Math.random()*700, 10, 20, 20), 50);
+  const stream = src.captureStream(15);
+  const track = stream.getVideoTracks()[0];
+  Object.defineProperty(navigator, 'mediaDevices', {
+    value: { getUserMedia: async () => stream }, configurable: true
+  });
+  const pr = capturePhoto();
+  const m = document.querySelector('.modal');
+  eq('نافذة الكاميرا الحيّة بلا حقل ملف إطلاقاً', null, m.querySelector('input'));
+  act(m, 'open').click();
+  const ready = await waitFor(() => !act(m, 'snap').hidden && m.querySelector('video').videoWidth > 0);
+  if (ready) { act(m, 'snap').click(); act(m, 'use').click(); }
+  else act(m, 'cancel').click();
+  const shot = await pr;
+  clearInterval(tick);
+  delete navigator.mediaDevices;
+  eq('اللقطة من البثّ الحيّ تخرج JPEG', true, typeof shot === 'string' && shot.startsWith('data:image/jpeg'));
+  eq('والكاميرا تُطفأ بعد الإرسال', 'ended', track.readyState);
+}
+
+/* ══════════════════ دورة الفريقين وتبديل اليوم (٢٠٢٦-١٢-٠٣) ══════════════════
+   الموظف e1 في الفريق ب. الدورة تبدأ أحد ٢٠٢٦-٠٥-٣١: أسابيع ٠٥-٣١ و٠٦-١٤ مسائي
+   (١٤–٢٢)، وأسابيع ٠٦-٠٧ و٠٦-٢١ صباحي (٠٨–١٦)، وما قبل البداية على دوام الشركة.
+   المسير يقرأ الوردية من resolveShift — فالدورة تغيّر التأخير بلا لمس payroll.js. */
+group('دورة الفريقين وتبديل اليوم');
+{
+  const plan = (id, name, type, st, en) => ({ id, name, active:true, days: Object.fromEntries(
+    [0,1,2,3,4].map((d) => [d, { type, start:st, end:en }])
+      .concat([[5, { type:'off', start:'', end:'' }], [6, { type:'off', start:'', end:'' }]])) });
+  settings({
+    shiftPlans: [plan('am','صباحي','morning','08:00','16:00'), plan('pm','مسائي','evening','14:00','22:00')],
+    departments: [{ id:'sales', name:'المبيعات', rotation: { planA:'am', planB:'pm', startWeek:'2026-05-31',
+      members: { e1: { team:'B', name:'سالم' }, e2: { team:'A', name:'خالد' } } } }]
+  });
+  const weekIdx = (ds) => { const d = new Date(ds + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() - d.getUTCDay());
+    return Math.round((d - new Date('2026-05-31T00:00:00Z')) / (7 * 86400000)); };
+  const rotMonth = (over = {}) => {
+    const recs = [];
+    for (let d = new Date(CYC.start); d <= CYC.end; d.setDate(d.getDate()+1)) {
+      const ds = ymd(d), dow = d.getDay();
+      if (dow === 5 || dow === 6) continue;
+      if (ds in over) { recs.push(over[ds]); continue; }
+      const i = weekIdx(ds);
+      recs.push(i < 0 || i % 2 === 1 ? rec(ds, '08:00', '16:00') : rec(ds, '14:00', '22:00'));
+    }
+    return recs;
+  };
+  const r0 = runPayroll(rotMonth());
+  eq('من يلتزم بدورته لا خصم عليه', { late:0, early:0, total:0 },
+     { late:r0.lateMin, early:r0.earlyMin, total:+r0.total.toFixed(2) });
+  /* ٢٠٢٦-٠٦-٠١ اثنين في أسبوع مسائي */
+  const morningOnPm = { '2026-06-01': rec('2026-06-01', '08:00', '16:00') };
+  const r1 = runPayroll(rotMonth(morningOnPm));
+  eq('دوام صباحي في أسبوعه المسائي = خروج مبكر ٦ ساعات', 360, r1.earlyMin);
+  setApprovedSwaps([{ date:'2026-06-01', requesterUid:'e1', partnerUid:'e2', status:'approved' }]);
+  const r2 = runPayroll(rotMonth(morningOnPm));
+  eq('ومع تبديل معتمد ذاك اليوم = منضبط', { late:0, early:0, total:0 },
+     { late:r2.lateMin, early:r2.earlyMin, total:+r2.total.toFixed(2) });
+  setApprovedSwaps([{ date:'2026-06-01', requesterUid:'e1', partnerUid:'e2', status:'pendingManager' }]);
+  eq('التبديل المعلّق لا يغيّر الخصم', 360, runPayroll(rotMonth(morningOnPm)).earlyMin);
+  clearApprovedSwaps();
+  settings();
 }
 
 /* ══════════════════ النتيجة ══════════════════ */

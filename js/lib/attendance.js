@@ -10,14 +10,14 @@
 import { db, collection, query, where, getDocs } from './firebase.js';
 import { ymd, AR_DAYS } from './dates.js';
 import { tsToDate } from './format.js';
-import { resolveShift, shiftWindowFor, compensableMin,
+import { resolveShift, shiftWindowFor, checkInWindow, compensableMin,
          MISSING_OUT_AFTER_MIN, LATE_GRACE_MIN } from './shifts.js';
 /* ⚠️ لا دورة استيراد: requests.js لا يستورد هذا الملف ولا شيء في شجرته
    (state / perms / dom / audit / dates / firebase) يصل إليه. */
 import { permWindowOpen } from './requests.js';
 import { hm } from './format.js';
 import { employeeUidsOf, requestBelongsToEmployee, permissionDisplayLabel } from './permission-link.js';
-import { dayBounds } from './attendance-metrics.js';
+import { dayBounds, noValidCheckIn } from './attendance-metrics.js';
 import { permissionWorkTime, permissionIntervalsLabel } from './permission-work-time.js';
 
 /* ═══ كل معرّفات الموظف — الحالي وما سبقه ═══
@@ -102,7 +102,7 @@ export function lastOutOf(sessions) {
 
    ⚠️ بصمة واحدة في اليوم كلّه تبقى دخولاً بلا خروج، فنسيان الانصراف
    الحقيقي ما زال يُكتشف. */
-export { dayBounds };
+export { dayBounds, noValidCheckIn };
 
 /* ── سجلات الموظف نفسه ──
    ⚠️ لا تستعمل fetchAttendance هنا. هي تستعلم بالتاريخ فقط، وقاعدة القراءة
@@ -228,9 +228,13 @@ export function buildDailyStatus(cyc, users, requests, recs, opts = {}) {
         requestBelongsToEmployee(r, u) && r.startDate <= dateStr && r.endDate >= dateStr);
       const rec = recFor(recMap, u, dateStr);
       const sessions = sessionsOf(rec);
-      /* اليوم بحدّيه لا بمزاوجة الجلسات — انظر dayBounds */
+      /* اليوم بحدّيه لا بمزاوجة الجلسات — انظر dayBounds.
+         ⚠️ أول بصمة بعد إغلاق نافذة الحضور ليست دخولاً (قرار ٢٠٢٦-١٢-٠٣) —
+         اليوم «نسيان بصمة الحضور» وآخر بصمة هي الخروج. انظر noValidCheckIn. */
+      const cw = checkInWindow(d, shift);
+      const noValidIn = noValidCheckIn(sessions, cw ? cw.closesAt : null);
       const { firstIn, lastOut, spanSecs, hasAttendanceEvidence } = dayBounds(sessions, {
-        missedCheckIn: rec?.missedCheckIn === true
+        missedCheckIn: rec?.missedCheckIn === true, noValidIn
       });
       const openSess = !!firstIn && !lastOut;
       const win = shiftWindowFor(d, shift);
