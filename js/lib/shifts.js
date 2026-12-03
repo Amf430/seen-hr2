@@ -15,6 +15,7 @@
 import { getSettings, getMe } from './state.js';
 import { ymd, hmToDate } from './dates.js';
 import { resolveRosterDay } from './weekly-roster.js';
+import { rotationPlanIdOn, isSwappedOn } from './rotation.js';
 
 /* بعد ساعتين من نهاية الوردية → يُعتبر نسيان بصمة خروج */
 export const MISSING_OUT_AFTER_MIN = 120;
@@ -105,6 +106,7 @@ const fromPlan = (s, plan, src) => ({
    ترتيب الأولوية:
      ١) جدول أسبوعي معتمد للموظف   — لقطة تاريخية أو راحة بديلة
      ٢) استثناء التاريخ            — عطلة رسمية أو دوام خاص للشركة كلها
+     ٢ب) دورة القسم الأسبوعية      department.rotation + تبديل يوم معتمد (rotation.js)
      ٣) خطة شفت الموظف             emp.shiftPlanId
      ٤) خطة شفت القسم              department.shiftPlanId
      ٥) ورديات القسم القديمة        department.shifts[dow]   ← توافق خلفي
@@ -128,6 +130,20 @@ export function resolveShift(dateStr, dow, deptName, emp) {
       return { type: 'off', start: '', end: '', src: 'exception', exLabel: ex.label || 'عطلة رسمية' };
     return { type: ex.kind || 'morning', start: ex.start || '', end: ex.end || '',
              src: 'exception', exLabel: ex.label || 'دوام خاص' };
+  }
+
+  /* ٢ب) دورة القسم — تتقدّم على خطة الموظف لأن عضويته في الفريق إسنادٌ صريح
+     أحدث من خطته. الجدول المعتمد والعطلة فوقها: الجدول استثناء يكتبه المدير
+     لأسبوع بعينه، والعطلة للشركة كلها.
+     ⚠️ تحتاج emp: نداء بلا موظف (تقويم الفريق) يبقى على خطة القسم كما كان. */
+  if (emp) {
+    const swapped = isSwappedOn(emp, dateStr);
+    const rp = activePlan(rotationPlanIdOn(deptOf(deptName || emp.department), emp, dateStr, swapped));
+    const rDay = dayOfPlan(rp, dow);
+    if (rDay) {
+      const sh = fromPlan(rDay, rp, swapped ? 'swap' : 'rotation');
+      return swapped ? { ...sh, exLabel: 'تبديل مع زميل · ' + rp.name } : sh;
+    }
   }
 
   /* ٢) خطة الموظف — تتقدّم على قسمه */

@@ -35,6 +35,7 @@ export const PAGES = {
   attendance:    { title: 'الحضور من الجوال',      hint: 'تسجيل ذاتي بالموقع الجغرافي — فرز باليوم أو بالموظف' },
   'attendance-reports': { title: 'تقارير الحضور والانصراف', hint: 'فترة ومصدر وفلاتر وتصدير Excel' },
   'weekly-roster': { title: 'جدول المناوبات الأسبوعي', hint: 'إعداد جدول القسم وإرساله للموارد البشرية' },
+  swaps:         { title: 'تبديل الورديات',         hint: 'يوم مع زميل من الفريق الآخر' },
   zklog:         { title: 'سجل جهاز البصمة',       hint: 'سجل مستقل قادم من جهاز ZKTeco — لا يعدّله أحد' },
   payroll:       { title: 'مسير الرواتب — دورة 26 ← 25', hint: 'المستحق لكل موظف حسب بصمة الجهاز' },
   monthly:       { title: 'تقارير الدورات',        hint: 'دورة من 26 إلى 25 — تصدير Excel لكل دورة' },
@@ -117,7 +118,8 @@ export const NAV_GROUPS = [
        البيانات؛ الدمج في العرض وحده، والتبديل بتبويب داخل الصفحة.
        ⚠️ zklog باقٍ في PAGES وفي DETAIL_PAGES: رابط محفوظ عليه يجب أن يفتح. */
     { id: 'attendance', icon: 'clock', label: 'سجلات الحضور', roles: ['admin'] },
-    { id: 'weekly-roster', icon: 'calendar', label: 'جدول المناوبات الأسبوعي', roles: ['admin', 'manager'] }
+    { id: 'weekly-roster', icon: 'calendar', label: 'جدول المناوبات الأسبوعي', roles: ['admin', 'manager'] },
+    { id: 'swaps', icon: 'people', label: 'تبديل الورديات', roles: ['employee', 'manager', 'admin'] }
   ]},
 
   { group: 'الطلبات', items: [

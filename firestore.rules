@@ -797,6 +797,117 @@ service cloud.firestore {
       }
     }
 
+    /* ═════════════════════════ shiftSwaps — تبديل يوم بين زميلين ═════════════════════════
+       قرار المالك ٢٠٢٦-١٢-٠٣: فريقان يتناوبان أسبوعياً (صباحي/مسائي)، وأحياناً
+       يتبادل اثنان يوماً معيّناً باتفاقهما. الموظف يطلب ← الزميل يقبل ← مدير
+       القسم يعتمد. التبديل المعتمد وحده يغيّر الوردية في الحساب (rotation.js).
+
+       ⚠️ الفريقان يعيشان في settings/config.departments[i].rotation.members —
+       الأدمن وحده يكتبها. القاعدة تتحقّق منها لا من كلام المتصفح: الطرفان
+       عضوان في دورة قسم الطالب نفسه، ومن فريقين مختلفين. تبديل بين اثنين من
+       نفس الفريق لا يغيّر شيئاً، وتبديل مع شخص خارج الدورة يقلب فريق الطالب
+       وحده فيصير الاثنان في نفس الوردية.
+
+       ⚠️ لا حذف ولا تعديل بعد الاعتماد: المعتمد يغيّر حساب التأخير في المسير،
+       فإلغاؤه بعد أن مضى اليوم يعيد كتابة راتب بلا أثر.
+
+       ⚠️ ما لا تقدر عليه القاعدة: منع طلبين معتمدين لنفس الشخص في نفس اليوم
+       (يحتاج استعلاماً داخل القاعدة). الحساب لا يقلب مرّتين — أي تبديل معتمد
+       في اليوم = الفريق الآخر — فالتكرار لا يُفسد الحساب، والواجهة تمنعه. */
+    match /shiftSwaps/{id} {
+      function swapDep(x) { return get(settingsConfigPath()).data.departments[x.departmentIndex]; }
+      function swapMembers(x) { return swapDep(x).rotation.members; }
+      function swapPartnerDoc(x) {
+        return get(/databases/$(database)/documents/users/$(x.partnerUid)).data;
+      }
+      function swapKeysOk() {
+        return d().keys().hasOnly([
+            'date','departmentId','departmentIndex','department',
+            'requesterUid','requesterName','partnerUid','partnerName','parties','note',
+            'status','createdAt','updatedAt','partnerAt',
+            'reviewedByUid','reviewedByName','reviewedAt','rejectReason'
+          ])
+          && isYmd(d().date)
+          && d().departmentId is string && d().departmentId.size() > 0 && d().departmentId.size() <= 80
+          && d().departmentIndex is int && d().departmentIndex >= 0
+          && d().department is string && d().department.size() > 0 && d().department.size() <= 80
+          && d().requesterUid is string && d().requesterUid.size() <= 128
+          && d().partnerUid is string && d().partnerUid.size() <= 128
+          && d().requesterName is string && d().requesterName.size() <= 120
+          && d().partnerName is string && d().partnerName.size() <= 120
+          && d().note is string && d().note.size() <= 200
+          && d().status in ['pendingPartner','pendingManager','approved','rejected','declined','cancelled']
+          && d().reviewedByUid is string && d().reviewedByUid.size() <= 128
+          && d().reviewedByName is string && d().reviewedByName.size() <= 120
+          && d().rejectReason is string && d().rejectReason.size() <= 200;
+      }
+      /* اليوم المطلوب: من اليوم إلى ٦٠ يوماً قدّام. تبديلٌ ليوم مضى يعيد
+         كتابة تأخير محسوب أصلاً — هذا تصحيح بصمة لا تبديل. */
+      function swapDateOk() {
+        return d().date >= todayKsa()
+          && ymdTs(d().date) <= ymdTs(todayKsa()) + duration.value(60, 'd');
+      }
+      function swapTeamsOk() {
+        let m = swapMembers(d());
+        return d().requesterUid in m && d().partnerUid in m
+          && m[d().requesterUid].team in ['A','B'] && m[d().partnerUid].team in ['A','B']
+          && m[d().requesterUid].team != m[d().partnerUid].team
+          && d().partnerName == m[d().partnerUid].name;
+      }
+      function swapPartnerOk() {
+        let pd = swapPartnerDoc(d());
+        return pd.get('department','') == myDept()
+          && pd.get('status','active') == 'active';
+      }
+
+      allow read: if isAdmin()
+        || (isActive() && request.auth.uid in p().parties)
+        || (isMgr() && myDept() != '' && p().department == myDept());
+
+      allow create: if isActive() && swapKeysOk()
+        && d().requesterUid == request.auth.uid
+        && d().requesterName == me().name
+        && d().partnerUid != request.auth.uid
+        && d().parties == [d().requesterUid, d().partnerUid]
+        && d().department == myDept() && myDept() != ''
+        && rosterDepartmentRefOk(d())
+        && swapDateOk() && swapTeamsOk() && swapPartnerOk()
+        && d().status == 'pendingPartner'
+        && d().createdAt == request.time && d().updatedAt == request.time
+        && d().partnerAt == null
+        && d().reviewedByUid == '' && d().reviewedByName == '' && d().reviewedAt == null
+        && d().rejectReason == '';
+
+      allow update: if swapKeysOk() && d().updatedAt == request.time && (
+        /* الزميل يقبل أو يعتذر — مرّة واحدة */
+        (isActive() && request.auth.uid == p().partnerUid
+          && p().status == 'pendingPartner'
+          && d().status in ['pendingManager','declined']
+          && d().partnerAt == request.time
+          && only(['status','partnerAt','updatedAt']))
+        ||
+        /* الطالب يسحب طلبه قبل الاعتماد */
+        (isActive() && request.auth.uid == p().requesterUid
+          && p().status in ['pendingPartner','pendingManager']
+          && d().status == 'cancelled'
+          && only(['status','updatedAt']))
+        ||
+        /* مدير القسم المسمّى في الإعدادات (أو الأدمن) يعتمد أو يرفض.
+           ⚠️ المدير لا يعتمد تبديلاً هو طرف فيه. الأدمن مسموح لأن قسماً
+           بلا مدير مسمّى يترك الطلب معلّقاً للأبد. */
+        ((isAdmin() || (isRosterManagerFor(p())
+            && !(request.auth.uid in p().parties)))
+          && p().status == 'pendingManager'
+          && d().status in ['approved','rejected']
+          && d().reviewedByUid == request.auth.uid
+          && d().reviewedByName == me().name
+          && d().reviewedAt == request.time
+          && only(['status','reviewedByUid','reviewedByName','reviewedAt','rejectReason','updatedAt']))
+      );
+
+      allow delete: if false;
+    }
+
     /* ═════════════════════════ attendance (web self check-in) ═════════════════════════ */
     match /attendance/{id} {
       allow read: if isAdmin()

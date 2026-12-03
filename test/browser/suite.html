@@ -44,6 +44,7 @@ import {
   ATTENDANCE_REPORT_SOURCE, attendanceReportRows, reportPayrollSource
 } from '../../js/lib/attendance-report.js';
 import { clearApprovedRosterEntries, setApprovedRosterEntries } from '../../js/lib/weekly-roster.js';
+import { setApprovedSwaps, clearApprovedSwaps } from '../../js/lib/rotation.js';
 import { rosterTimeRangeHtml, rosterTimeRangeText } from '../../js/pages/weekly-roster.js';
 import * as attendanceReportsPage from '../../js/pages/attendance-reports.js';
 import { openMissingPunchPenalty } from '../../js/components/adjust-modal.js';
@@ -1352,6 +1353,50 @@ const act = (m, a) => m.querySelector(`[data-act="${a}"]`);
   delete navigator.mediaDevices;
   eq('اللقطة من البثّ الحيّ تخرج JPEG', true, typeof shot === 'string' && shot.startsWith('data:image/jpeg'));
   eq('والكاميرا تُطفأ بعد الإرسال', 'ended', track.readyState);
+}
+
+/* ══════════════════ دورة الفريقين وتبديل اليوم (٢٠٢٦-١٢-٠٣) ══════════════════
+   الموظف e1 في الفريق ب. الدورة تبدأ أحد ٢٠٢٦-٠٥-٣١: أسابيع ٠٥-٣١ و٠٦-١٤ مسائي
+   (١٤–٢٢)، وأسابيع ٠٦-٠٧ و٠٦-٢١ صباحي (٠٨–١٦)، وما قبل البداية على دوام الشركة.
+   المسير يقرأ الوردية من resolveShift — فالدورة تغيّر التأخير بلا لمس payroll.js. */
+group('دورة الفريقين وتبديل اليوم');
+{
+  const plan = (id, name, type, st, en) => ({ id, name, active:true, days: Object.fromEntries(
+    [0,1,2,3,4].map((d) => [d, { type, start:st, end:en }])
+      .concat([[5, { type:'off', start:'', end:'' }], [6, { type:'off', start:'', end:'' }]])) });
+  settings({
+    shiftPlans: [plan('am','صباحي','morning','08:00','16:00'), plan('pm','مسائي','evening','14:00','22:00')],
+    departments: [{ id:'sales', name:'المبيعات', rotation: { planA:'am', planB:'pm', startWeek:'2026-05-31',
+      members: { e1: { team:'B', name:'سالم' }, e2: { team:'A', name:'خالد' } } } }]
+  });
+  const weekIdx = (ds) => { const d = new Date(ds + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() - d.getUTCDay());
+    return Math.round((d - new Date('2026-05-31T00:00:00Z')) / (7 * 86400000)); };
+  const rotMonth = (over = {}) => {
+    const recs = [];
+    for (let d = new Date(CYC.start); d <= CYC.end; d.setDate(d.getDate()+1)) {
+      const ds = ymd(d), dow = d.getDay();
+      if (dow === 5 || dow === 6) continue;
+      if (ds in over) { recs.push(over[ds]); continue; }
+      const i = weekIdx(ds);
+      recs.push(i < 0 || i % 2 === 1 ? rec(ds, '08:00', '16:00') : rec(ds, '14:00', '22:00'));
+    }
+    return recs;
+  };
+  const r0 = runPayroll(rotMonth());
+  eq('من يلتزم بدورته لا خصم عليه', { late:0, early:0, total:0 },
+     { late:r0.lateMin, early:r0.earlyMin, total:+r0.total.toFixed(2) });
+  /* ٢٠٢٦-٠٦-٠١ اثنين في أسبوع مسائي */
+  const morningOnPm = { '2026-06-01': rec('2026-06-01', '08:00', '16:00') };
+  const r1 = runPayroll(rotMonth(morningOnPm));
+  eq('دوام صباحي في أسبوعه المسائي = خروج مبكر ٦ ساعات', 360, r1.earlyMin);
+  setApprovedSwaps([{ date:'2026-06-01', requesterUid:'e1', partnerUid:'e2', status:'approved' }]);
+  const r2 = runPayroll(rotMonth(morningOnPm));
+  eq('ومع تبديل معتمد ذاك اليوم = منضبط', { late:0, early:0, total:0 },
+     { late:r2.lateMin, early:r2.earlyMin, total:+r2.total.toFixed(2) });
+  setApprovedSwaps([{ date:'2026-06-01', requesterUid:'e1', partnerUid:'e2', status:'pendingManager' }]);
+  eq('التبديل المعلّق لا يغيّر الخصم', 360, runPayroll(rotMonth(morningOnPm)).earlyMin);
+  clearApprovedSwaps();
+  settings();
 }
 
 /* ══════════════════ النتيجة ══════════════════ */

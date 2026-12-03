@@ -1830,6 +1830,118 @@ await check('employee with no workMode clocks in without a photo', true,
     employeeUid: 'finU', employeeName: 'ناصر', employeeEmpId: '105', department: 'المالية'
   })));
 
+/* ═══ تبديل يوم بين زميلين (shiftSwaps) ═══ */
+console.log('\n\x1b[1m═══ SHIFT SWAPS ═══\x1b[0m');
+
+await env.withSecurityRulesDisabled(async (ctx) => {
+  await setDoc(doc(ctx.firestore(), 'settings/config'), { branches: [], leaveTypes: [], company: { lat: 21.5, lng: 39.1, radius: 500 },
+    departments: [
+      { id: 'sales', name: 'المبيعات', managerUid: 'mgrU', rotation: {
+        planA: 'plan_am', planB: 'plan_pm', startWeek: '2026-12-06',
+        members: { empU: { team: 'A', name: 'سالم' }, remoteU: { team: 'A', name: 'رامي' },
+          emp2U: { team: 'B', name: 'خالد' }, suspU: { team: 'B', name: 'معلّق' } } } },
+      { id: 'finance', name: 'المالية', managerUid: 'finMgrU' }
+    ] });
+});
+const swDate = dRel(3);
+const swapDoc = (over = {}) => ({
+  date: swDate, departmentId: 'sales', departmentIndex: 0, department: 'المبيعات',
+  requesterUid: 'empU', requesterName: 'سالم', partnerUid: 'emp2U', partnerName: 'خالد',
+  parties: ['empU', 'emp2U'], note: '', status: 'pendingPartner',
+  createdAt: serverTimestamp(), updatedAt: serverTimestamp(), partnerAt: null,
+  reviewedByUid: '', reviewedByName: '', reviewedAt: null, rejectReason: '', ...over
+});
+const swSeed = async (id, over = {}) => env.withSecurityRulesDisabled(async (ctx) =>
+  setDoc(doc(ctx.firestore(), `shiftSwaps/${id}`), { ...swapDoc(over), createdAt: Timestamp.now(), updatedAt: Timestamp.now() }));
+
+await check('employee requests a swap with the other team', true,
+  () => setDoc(doc(emp, 'shiftSwaps/sw1'), swapDoc()));
+await check('swap with a teammate from the SAME team', false,
+  () => setDoc(doc(emp, 'shiftSwaps/sw2'), swapDoc({ partnerUid: 'remoteU', partnerName: 'رامي', parties: ['empU', 'remoteU'] })));
+await check('swap with someone outside the rotation', false,
+  () => setDoc(doc(emp, 'shiftSwaps/sw3'), swapDoc({ partnerUid: 'mgrU', partnerName: 'فهد', parties: ['empU', 'mgrU'] })));
+await check('swap with a suspended colleague', false,
+  () => setDoc(doc(emp, 'shiftSwaps/sw4'), swapDoc({ partnerUid: 'suspU', partnerName: 'معلّق', parties: ['empU', 'suspU'] })));
+await check('requester outside the rotation (finance employee)', false,
+  () => setDoc(doc(fin, 'shiftSwaps/sw5'), swapDoc({ requesterUid: 'finU', requesterName: 'ناصر',
+    department: 'المالية', departmentId: 'finance', departmentIndex: 1, parties: ['finU', 'emp2U'] })));
+await check('impersonating another requester', false,
+  () => setDoc(doc(emp2, 'shiftSwaps/sw6'), swapDoc()));
+await check('swap for a past day', false,
+  () => setDoc(doc(emp, 'shiftSwaps/sw7'), swapDoc({ date: dRel(-1) })));
+await check('swap more than 60 days ahead', false,
+  () => setDoc(doc(emp, 'shiftSwaps/sw8'), swapDoc({ date: dRel(61) })));
+await check('created already approved', false,
+  () => setDoc(doc(emp, 'shiftSwaps/sw9'), swapDoc({ status: 'approved' })));
+await check('wrong partner name (not from settings)', false,
+  () => setDoc(doc(emp, 'shiftSwaps/sw10'), swapDoc({ partnerName: 'اسم مزوّر' })));
+await check('parties not matching the two uids', false,
+  () => setDoc(doc(emp, 'shiftSwaps/sw11'), swapDoc({ parties: ['empU', 'emp2U', 'finU'] })));
+await check('note longer than 200', false,
+  () => setDoc(doc(emp, 'shiftSwaps/sw12'), swapDoc({ note: 'x'.repeat(201) })));
+await check('extra field', false,
+  () => setDoc(doc(emp, 'shiftSwaps/sw13'), swapDoc({ planOverride: 'plan_am' })));
+
+/* القراءة */
+await check('partner reads the swap', true, () => getDoc(doc(emp2, 'shiftSwaps/sw1')));
+await check('outsider employee cannot read it', false, () => getDoc(doc(fin, 'shiftSwaps/sw1')));
+await check('same-team colleague not a party cannot read it', false, () => getDoc(doc(remote, 'shiftSwaps/sw1')));
+await check('employee lists own swaps (array-contains)', true,
+  () => getDocs(query(collection(emp2, 'shiftSwaps'), where('parties', 'array-contains', 'emp2U'))));
+await check('employee lists ALL swaps', false, () => getDocs(collection(emp, 'shiftSwaps')));
+await check('manager lists own department swaps', true,
+  () => getDocs(query(collection(mgr, 'shiftSwaps'), where('department', '==', 'المبيعات'))));
+await check('other manager lists sales swaps', false,
+  () => getDocs(query(collection(finMgr, 'shiftSwaps'), where('department', '==', 'المبيعات'))));
+
+/* دورة الحالة */
+await check('requester cannot accept on behalf of partner', false,
+  () => updateDoc(doc(emp, 'shiftSwaps/sw1'), { status: 'pendingManager', partnerAt: serverTimestamp(), updatedAt: serverTimestamp() }));
+await check('manager cannot approve before partner accepts', false,
+  () => updateDoc(doc(mgr, 'shiftSwaps/sw1'), { status: 'approved', reviewedByUid: 'mgrU', reviewedByName: 'فهد',
+    reviewedAt: serverTimestamp(), rejectReason: '', updatedAt: serverTimestamp() }));
+await check('partner cannot jump straight to approved', false,
+  () => updateDoc(doc(emp2, 'shiftSwaps/sw1'), { status: 'approved', partnerAt: serverTimestamp(), updatedAt: serverTimestamp() }));
+await check('partner accepts', true,
+  () => updateDoc(doc(emp2, 'shiftSwaps/sw1'), { status: 'pendingManager', partnerAt: serverTimestamp(), updatedAt: serverTimestamp() }));
+await check('partner cannot change the date while accepting', false,
+  () => updateDoc(doc(emp2, 'shiftSwaps/sw1'), { date: dRel(4), updatedAt: serverTimestamp() }));
+const approve = (by, uid, name) => updateDoc(doc(by, 'shiftSwaps/sw1'), { status: 'approved', reviewedByUid: uid,
+  reviewedByName: name, reviewedAt: serverTimestamp(), rejectReason: '', updatedAt: serverTimestamp() });
+await check('requester cannot approve', false, () => approve(emp, 'empU', 'سالم'));
+await check('another sales manager (not the named one) cannot approve', false, () => approve(mgr2, 'mgr2U', 'ماجد'));
+await check('finance manager cannot approve', false, () => approve(finMgr, 'finMgrU', 'نورة'));
+await check('named department manager approves', true, () => approve(mgr, 'mgrU', 'فهد'));
+await check('approved swap cannot be cancelled', false,
+  () => updateDoc(doc(emp, 'shiftSwaps/sw1'), { status: 'cancelled', updatedAt: serverTimestamp() }));
+await check('approved swap cannot be deleted even by admin', false, () => deleteDoc(doc(admin, 'shiftSwaps/sw1')));
+await check('admin cannot reopen an approved swap', false,
+  () => updateDoc(doc(admin, 'shiftSwaps/sw1'), { status: 'rejected', reviewedByUid: 'adminU', reviewedByName: 'المدير',
+    reviewedAt: serverTimestamp(), rejectReason: '', updatedAt: serverTimestamp() }));
+
+await swSeed('swD');
+await check('partner declines', true,
+  () => updateDoc(doc(emp2, 'shiftSwaps/swD'), { status: 'declined', partnerAt: serverTimestamp(), updatedAt: serverTimestamp() }));
+await swSeed('swC', { status: 'pendingManager' });
+await check('partner cannot cancel (only requester)', false,
+  () => updateDoc(doc(emp2, 'shiftSwaps/swC'), { status: 'cancelled', updatedAt: serverTimestamp() }));
+await check('requester withdraws a pending swap', true,
+  () => updateDoc(doc(emp, 'shiftSwaps/swC'), { status: 'cancelled', updatedAt: serverTimestamp() }));
+await swSeed('swA', { status: 'pendingManager' });
+await check('admin may approve when needed', true, () => updateDoc(doc(admin, 'shiftSwaps/swA'), { status: 'approved',
+  reviewedByUid: 'adminU', reviewedByName: 'المدير', reviewedAt: serverTimestamp(), rejectReason: '', updatedAt: serverTimestamp() }));
+await swSeed('swR', { status: 'pendingManager' });
+await check('manager reason over 200 chars', false, () => updateDoc(doc(mgr, 'shiftSwaps/swR'), { status: 'rejected',
+  reviewedByUid: 'mgrU', reviewedByName: 'فهد', reviewedAt: serverTimestamp(), rejectReason: 'x'.repeat(201), updatedAt: serverTimestamp() }));
+await check('manager rejects with a reason', true, () => updateDoc(doc(mgr, 'shiftSwaps/swR'), { status: 'rejected',
+  reviewedByUid: 'mgrU', reviewedByName: 'فهد', reviewedAt: serverTimestamp(), rejectReason: 'ضغط عمل', updatedAt: serverTimestamp() }));
+await swSeed('swM', { status: 'pendingManager', requesterUid: 'mgrU', requesterName: 'فهد', parties: ['mgrU', 'emp2U'] });
+await check('manager cannot approve a swap he is party to', false, () => updateDoc(doc(mgr, 'shiftSwaps/swM'), { status: 'approved',
+  reviewedByUid: 'mgrU', reviewedByName: 'فهد', reviewedAt: serverTimestamp(), rejectReason: '', updatedAt: serverTimestamp() }));
+await check('suspended employee cannot request', false,
+  () => setDoc(doc(susp, 'shiftSwaps/swS'), swapDoc({ requesterUid: 'suspU', requesterName: 'معلّق', partnerUid: 'empU',
+    partnerName: 'سالم', parties: ['suspU', 'empU'] })));
+
 console.log(`\n\x1b[1m═══ RESULT: ${pass} passed, ${fail} failed ═══\x1b[0m`);
 if (failures.length) { console.log('\nFAILURES:'); failures.forEach((f) => console.log('  • ' + f)); }
 await env.cleanup();
