@@ -5,6 +5,9 @@ import { refreshUsers } from '../../lib/users.js';
 import { AR_DAYS } from '../../lib/dates.js';
 import { isStale } from '../../lib/nav.js';
 import { shiftPlansOf, planById } from '../../lib/shifts.js';
+import { rotationOf, TEAM_LABEL } from '../../lib/rotation.js';
+import { weekStartOf } from '../../lib/weekly-roster.js';
+import { ymdKsa } from '../../lib/dates.js';
 import { card, empty, tableWrap, sectionHead, button, callout, loading } from '../../lib/ui.js';
 import { loadRequiredSource } from '../../lib/required-source.js';
 
@@ -12,6 +15,12 @@ import { loadRequiredSource } from '../../lib/required-source.js';
    ⚠️ خطة الشفت تتقدّم على الورديات القديمة، فلو كان للقسم الاثنان معاً
    فالخطة هي العاملة. إظهار «ورديات خاصة» حينها يكذب على الأدمن. */
 function deptShiftLabel(d) {
+  const r = rotationOf(d);
+  if (r) {
+    const a = planById(r.planA), b = planById(r.planB);
+    return `<span class="tag">دورة أسبوعية: ${esc(a?.name || '؟')} ⇄ ${esc(b?.name || '؟')}</span>`
+      + ` <span class="cell-sub">(${Object.keys(r.members).length} في الفريقين)</span>`;
+  }
   const p = d.shiftPlanId ? planById(d.shiftPlanId) : null;
   if (p) return `<span class="tag">${esc(p.name)}</span>${
     d.shifts ? ' <span class="cell-sub">(ورديات قديمة مُتجاهَلة)</span>' : ''}`;
@@ -103,6 +112,7 @@ export async function render(view, token) {
       cell.append(
         button('المدير', 'btn sm ghost', () => openDeptManager(d, draw)),
         button('خطة الشفت', 'btn sm ghost', () => openDeptPlan(d, draw)),
+        button('الدورة', 'btn sm ghost', () => openDeptRotation(d, draw)),
         button('الورديات', 'btn sm ghost', () => openDeptShifts(d, draw)),
         button('تعديل الاسم', 'btn sm ghost', () => openDept(d, draw)),
         button('حذف', 'btn sm danger', async () => {
@@ -128,6 +138,73 @@ export async function render(view, token) {
   }
 
   draw();
+}
+
+/* ═══ دورة الفريقين الأسبوعية (rotation.js) ═══
+   ⚠️ الأعضاء يُحفظون بالاسم داخل الإعدادات لأن الموظف لا يقرأ ملفات زملائه،
+   ولا بد أن يرى أسماء الفريق الآخر ليطلب التبديل. الاسم وحده — لا راتب ولا
+   جوال — والإعدادات يقرأها كل موظف نشط أصلاً. */
+function openDeptRotation(d, after) {
+  const plans = shiftPlansOf().filter((p) => p.active !== false && !p.synthetic);
+  const r = rotationOf(d) || d.rotation || {};
+  const members = r.members || {};
+  const staff = getUsers().filter((u) => u.department === d.name && u.status !== 'suspended')
+    .sort((a, b) => (a.name || '').localeCompare(b.name || '', 'ar'));
+  const planOpts = (sel) => '<option value="">— اختر —</option>' + plans.map((p) =>
+    `<option value="${esc(p.id)}"${sel === p.id ? ' selected' : ''}>${esc(p.name)}</option>`).join('');
+  const teamSel = (u) => {
+    const t = members[u.id]?.team || '';
+    return `<select class="rtTeam inline-input" data-uid="${esc(u.id)}">
+      <option value=""${t ? '' : ' selected'}>خارج الدورة</option>
+      <option value="A"${t === 'A' ? ' selected' : ''}>${TEAM_LABEL.A}</option>
+      <option value="B"${t === 'B' ? ' selected' : ''}>${TEAM_LABEL.B}</option></select>`;
+  };
+  const m = openModal(`
+    <h3>دورة قسم ${esc(d.name)}</h3>
+    <div class="help">فريقان يتبادلان الخطتين كل أسبوع. في أسبوع البداية: الفريق أ على الخطة الأولى والفريق ب على الثانية، والأسبوع اللي بعده بالعكس.
+      الدورة تتقدّم على خطة الموظف والقسم، والجدول الأسبوعي المعتمد والعطل الرسمية فوقها.</div>
+    ${plans.length >= 2 ? '' : '<div class="err">تحتاج خطتين محفوظتين على الأقل — عرّفهما من «الورديات والعطل».</div>'}
+    <div class="field"><label for="rtA">خطة الفريق أ في أسبوع البداية</label><select id="rtA">${planOpts(r.planA)}</select></div>
+    <div class="field"><label for="rtB">خطة الفريق ب في أسبوع البداية</label><select id="rtB">${planOpts(r.planB)}</select></div>
+    <div class="field"><label for="rtWeek">أسبوع البداية</label>
+      <input type="date" id="rtWeek" value="${esc(r.startWeek || weekStartOf(ymdKsa()))}">
+      <div class="help">يُضبط على أحد ذاك الأسبوع. الأيام قبله تبقى على حسابها القديم.</div></div>
+    <div class="table-wrap mt-3"><table class="tight">
+      <thead><tr><th>الموظف</th><th>الفريق</th></tr></thead>
+      <tbody>${staff.length ? staff.map((u) => `<tr><td>${esc(u.name)}</td><td>${teamSel(u)}</td></tr>`).join('')
+        : '<tr><td colspan="2" class="text-muted">لا موظفين في هذا القسم</td></tr>'}</tbody>
+    </table></div>
+    <div class="err" id="rtErr"></div>
+    <div class="row">
+      ${d.rotation ? '<button class="btn ghost danger" id="rtOff">إيقاف الدورة</button>' : ''}
+      <button class="btn ghost" id="rtCancel">إلغاء</button>
+      <button class="btn" id="rtOk">حفظ</button>
+    </div>`);
+  m.$('#rtCancel').onclick = m.close;
+  if (m.$('#rtOff')) m.$('#rtOff').onclick = async () => {
+    delete d.rotation;
+    await saveSettings(['departments']);
+    m.close(); after(); toast('أُوقفت الدورة — القسم رجع لخطته', 'ok');
+  };
+  m.$('#rtOk').onclick = async () => {
+    const planA = m.$('#rtA').value, planB = m.$('#rtB').value;
+    const startWeek = weekStartOf(m.$('#rtWeek').value);
+    const next = {};
+    m.modal.querySelectorAll('.rtTeam').forEach((sel) => {
+      const u = staff.find((x) => x.id === sel.dataset.uid);
+      if (u && (sel.value === 'A' || sel.value === 'B'))
+        next[u.id] = { team: sel.value, name: String(u.name || '').slice(0, 120) };
+    });
+    const err = !planA || !planB ? 'اختر الخطتين'
+      : planA === planB ? 'الخطتان لازم تختلفان'
+      : !startWeek ? 'اختر أسبوع البداية'
+      : !Object.values(next).some((x) => x.team === 'A') || !Object.values(next).some((x) => x.team === 'B')
+        ? 'وزّع موظفاً واحداً على الأقل في كل فريق' : '';
+    if (err) { m.$('#rtErr').textContent = err; return; }
+    d.rotation = { planA, planB, startWeek, members: next };
+    await saveSettings(['departments']);
+    m.close(); after(); toast('حُفظت الدورة', 'ok');
+  };
 }
 
 function openDept(d, after) {

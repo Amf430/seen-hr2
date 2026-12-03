@@ -14,11 +14,13 @@ import { rerenderIf } from '../lib/nav.js';
 import { refreshUsers } from '../lib/users.js';
 import { subscribeApprovedWeeklyRosters } from '../lib/weekly-roster-io.js';
 import { clearApprovedRosterEntries } from '../lib/weekly-roster.js';
+import { subscribeShiftSwaps, clearShiftSwaps } from '../lib/shift-swaps-io.js';
 import { updateBadges, paintIdentity } from './shell.js';
 
 let unsubReqs = null;
 let unsubMe = null;
 let unsubRosters = null;
+let unsubSwaps = null;
 
 /* الصفحات التي يُعاد عرضها عند تغيّر ملف المستخدم نفسه */
 const ME_PAGES       = ['home', 'new', 'mine', 'attend'];
@@ -33,6 +35,12 @@ export function subscribeData() {
   unsubRosters = subscribeApprovedWeeklyRosters(() => rerenderIf([
     'home', 'attend', 'attendance', 'zklog', 'payroll', 'monthly', 'reports',
     'performance', 'team-perf', 'weekly-roster'
+  ]));
+
+  /* التبديل المعتمد يغيّر الوردية مثل الجدول الأسبوعي — نفس الصفحات + صفحته */
+  unsubSwaps = subscribeShiftSwaps(() => rerenderIf([
+    'home', 'attend', 'attendance', 'zklog', 'payroll', 'monthly', 'reports',
+    'performance', 'team-perf', 'weekly-roster', 'swaps'
   ]));
 
   /* ملف المستخدم نفسه — يحدّث الرصيد فوراً عند خصمه أو إعادته
@@ -113,8 +121,9 @@ export function unsubscribeAll(opts = {}) {
   if (unsubReqs) { unsubReqs(); unsubReqs = null; }
   if (unsubMe)   { unsubMe();   unsubMe = null; }
   if (unsubRosters) { unsubRosters(); unsubRosters = null; }
+  if (unsubSwaps) { unsubSwaps(); unsubSwaps = null; }
   setRequests([]);
-  if (!opts.preserveRosters) clearApprovedRosterEntries();
+  if (!opts.preserveRosters) { clearApprovedRosterEntries(); clearShiftSwaps(); }
 }
 
 export { getRequests };
