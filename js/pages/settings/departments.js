@@ -169,11 +169,13 @@ function openDeptRotation(d, after) {
     <div class="field"><label for="rtWeek">أسبوع البداية</label>
       <input type="date" id="rtWeek" value="${esc(r.startWeek || weekStartOf(ymdKsa()))}">
       <div class="help">يُضبط على أحد ذاك الأسبوع. الأيام قبله تبقى على حسابها القديم.</div></div>
-    <div class="table-wrap mt-3"><table class="tight">
-      <thead><tr><th>الموظف</th><th>الفريق</th></tr></thead>
-      <tbody>${staff.length ? staff.map((u) => `<tr><td>${esc(u.name)}</td><td>${teamSel(u)}</td></tr>`).join('')
-        : '<tr><td colspan="2" class="text-muted">لا موظفين في هذا القسم</td></tr>'}</tbody>
-    </table></div>
+    <!-- ⚠️ قائمة لا جدول: جسم النافذة flex عمودي، و.table-wrap فيه overflow
+         مخفي فينضغط ويقصّ الصفوف — قسم فيه أكثر من ثلاثة موظفين ما يقدر الأدمن
+         يوصل لبقيّتهم. والجدول أعرض من النافذة فتنقصّ القائمة يساراً. -->
+    <div class="mt-3"><b>الموظفون والفريق</b>
+      ${staff.length ? staff.map((u) => `<div class="list-row"><div class="grow">${esc(u.name)}</div>${teamSel(u)}</div>`).join('')
+        : '<div class="text-muted">لا موظفين في هذا القسم</div>'}
+    </div>
     <div class="err" id="rtErr"></div>
     <div class="row">
       ${d.rotation ? '<button class="btn ghost danger" id="rtOff">إيقاف الدورة</button>' : ''}
