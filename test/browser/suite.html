@@ -866,6 +866,20 @@ group('٣-هـ. خصم إداري موثّق للبصمة الناقصة');
   eq('Reverse append-only يلغي الأثر المالي', 0,
     computePayroll(CYC,[EMP],[],reversed,{config})[0].missingPunchPenaltyMin);
 
+  /* قرار ٢٠٢٦-١٢-٠٣: بصمة جهاز وحيدة بعد إغلاق النافذة (١٢:٠٠ لوردية ٨–١٦).
+     الجسر يحفظها «دخولاً»، والمسير بلا خصم إداري يبقى كما كان حرفياً. */
+  const lone={employeeUid:'e1',employeeName:'سالم',date:D,
+    sessions:[{in:at(D,'16:00'),out:null,source:'device'}]};
+  const loneRaw=fullMonth({[D]:lone});
+  const lonePay=computePayroll(CYC,[EMP],[],
+    adjustedPayrollAttendance([EMP],config,loneRaw,[],[]),{config})[0];
+  eq('بصمة بعد الإغلاق بلا خصم إداري: المسير كما كان حرفياً', [480,0],
+    [lonePay.lateMin,lonePay.missingPunchPenaltyMin]);
+  const lonePen=computePayroll(CYC,[EMP],[],
+    adjustedPayrollAttendance([EMP],config,loneRaw,[],[penaltyAdj('in',60)]),{config})[0];
+  eq('بصمة بعد الإغلاق + خصم ساعة: الخصم المعتمد وحده بلا تأخير مستنتج', [0,60,37.5],
+    [lonePen.lateMin,lonePen.missingPunchPenaltyMin,+lonePen.dedHours.toFixed(2)]);
+
   const penaltyDay=buildDailyStatus(CYC,[EMP],[],prepared2).find((r)=>r.dateStr===D);
   const penaltyReport=attendanceReportRows([penaltyDay])[0];
   eq('التقرير يفصل الخصم عن الملاحظة ويبقي raw ناقصاً', {
@@ -1027,6 +1041,26 @@ const statusOf = (recs, reqs=[]) => {
   eq('المصدر الموحد يطبق التصحيح قبل التصنيف والمؤشرات', ['present',100,100],
      [truth.cls, attendanceMetrics([truth]).attendanceRate,
        attendanceMetrics([truth]).commitmentRate]);
+
+  /* قرار ٢٠٢٦-١٢-٠٣: أول بصمة بعد إغلاق نافذة الحضور (١٢:٠٠) ليست دخولاً */
+  const D6='2026-06-01';
+  const loneDev = { employeeUid:'e1', date:D6, sessions:[{ in:at(D6,'16:00'), out:null }] };
+  const ld = statusOf([loneDev])[D6];
+  eq('بصمة جهاز وحيدة ٤ العصر = نسيان بصمة الحضور وخروج ١٦:٠٠',
+     ['missingIn', null, '16:00'], [ld.cls, ld.firstIn, hm(ld.lastOut)]);
+  const lateIn = statusOf([{ employeeUid:'e1', date:D6, sessions:[{ in:at(D6,'11:30'), out:null }] }])[D6];
+  eq('بصمة وحيدة قبل الإغلاق تبقى دخولاً (نسيان خروج)', 'missing', lateIn.cls);
+  const merged = statusOf([{ employeeUid:'e1', date:D6,
+    sessions:[{ in:at(D6,'16:00'), out:at(D6,'16:01') }] }])[D6];
+  eq('دمج الجهاز والجوال بعد الإغلاق = نسيان الحضور وآخر بصمة خروج',
+     ['missingIn', '16:01'], [merged.cls, hm(merged.lastOut)]);
+  /* التصحيح في الجلسة الجديدة (missingInSlot = 1) لا فوق البصمة المحفوظة دخولاً */
+  const loneFixed = statusOf(applyAll([loneDev], [{
+    employeeUid:'e1', date:D6, sessionIdx:1, field:'in',
+    value:at(D6,'08:00'), at:{ toMillis:()=>1 }
+  }]))[D6];
+  eq('تصحيح الدخول في جلسة جديدة يعيد اليوم حاضراً ٨:٠٠ → ١٦:٠٠',
+     ['present', '08:00', '16:00'], [loneFixed.cls, hm(loneFixed.firstIn), hm(loneFixed.lastOut)]);
 
   const approvedAdj = (field, value, over={}) => ({
     employeeUid:'e1', employeeName:'سالم', date:'2026-06-01', coll:'zkAttendance',

@@ -1,6 +1,6 @@
 import {
   PAYROLL_ATTENDANCE_SOURCE, mergeAttendanceSources, payrollAttendanceSource,
-  payrollConfigForRun, selectPayrollAttendance, liveAttendanceInfo, sourceRecordUid,
+  payrollConfigForRun, selectPayrollAttendance, liveAttendanceInfo, sourceRecordUid, missingInSlot,
   loadRequiredAttendanceSources, attendanceBoundarySources, attendanceSourceLabel
 } from '../js/lib/attendance-sources.js';
 import {
@@ -313,6 +313,18 @@ eq('هوية العرض من Snapshot لا من بروفايل عُدّل لاح
 eq('بروفايل الموظف يجد صف Snapshot عبر previousUid ولا يعيد الحساب', 8700,
    payrollRowForEmployee({ ...frozenRun, rows: [{ ...frozenRun.rows[0], uid: 'oldUid' }] },
      freshChanged[0], users[0]).net);
+
+console.log('\n\x1b[1m═══ خانة تصحيح الدخول المنسي (قرار ٢٠٢٦-١٢-٠٣) ═══\x1b[0m');
+{
+  const zk = (sessions) => ({ __sourceRecords: [{ coll: 'zkAttendance', rec: { sessions } }] });
+  eq('بصمة جهاز وحيدة محفوظة دخولاً → الدخول المصحَّح في جلسة جديدة لا فوقها', 1,
+     missingInSlot(zk([{ in: at('18:00'), out: null }])));
+  eq('خروج بلا دخول (in:null) → يُكتب في نفس الجلسة', 0,
+     missingInSlot(zk([{ in: null, out: at('18:00') }])));
+  eq('لا سجل جهاز لليوم → الجلسة الأولى', 0,
+     missingInSlot({ __sourceRecords: [{ coll: 'attendance', rec: { sessions: [{ in: null, out: at('18:00') }] } }] }));
+  eq('سجل خام بلا دمج يُقرأ مباشرة', 1, missingInSlot({ sessions: [{ in: at('18:00'), out: null }] }));
+}
 
 console.log(`\n\x1b[1m═══ النتيجة: ${pass} ناجح، ${fail} فاشل ═══\x1b[0m`);
 if (fail) process.exit(1);

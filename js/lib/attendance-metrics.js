@@ -30,9 +30,15 @@ export function attendanceDistribution(rows) {
 
 /* حدّا اليوم مع دعم حالة «انصراف فقط» المعلَّمة صراحةً.
 
-   ⚠️ لا نستنتج missingIn من أي timestamp منفرد: سجلات الجهاز القديمة قد تحمل
-   بصمة واحدة هي دخول فعلي. الدليل الدلالي هو missedCheckIn الذي تحرسه قواعد
-   Firestore. وإذا أضاف تصحيحٌ معتمَد وقت الدخول، يعود اليوم للمسار العادي. */
+   ⚠️ لا نستنتج missingIn من أي timestamp منفرد **داخل نافذة الحضور**: سجلات
+   الجهاز قد تحمل بصمة واحدة هي دخول فعلي. الدليل الدلالي هو missedCheckIn
+   الذي تحرسه قواعد Firestore. وإذا أضاف تصحيحٌ معتمَد وقت الدخول، يعود اليوم
+   للمسار العادي.
+
+   الاستثناء الوحيد `noValidIn` (قرار المالك ٢٠٢٦-١٢-٠٣، انظر noValidCheckIn):
+   أول بصمة جاءت بعد إغلاق نافذة الحضور، فلا يمكن أن تكون دخولاً أصلاً — قرار
+   ٢٠٢٦-٠٨-١٣ يمنع أي حضور بعد النافذة. كل بصمات اليوم حينها انصراف، وآخرها هو
+   الخروج. */
 export function dayBounds(sessions, opts = {}) {
   const ins = [], outs = [], all = [];
   for (const s of sessions || []) {
@@ -41,8 +47,10 @@ export function dayBounds(sessions, opts = {}) {
     if (o) { outs.push(o); all.push(o); }
   }
 
-  if (opts.missedCheckIn === true && !ins.length && outs.length) {
-    const lastOut = outs.reduce((a, b) => (a > b ? a : b));
+  const outOnly = (opts.noValidIn === true && all.length) ? all
+    : (opts.missedCheckIn === true && !ins.length && outs.length) ? outs : null;
+  if (outOnly) {
+    const lastOut = outOnly.reduce((a, b) => (a > b ? a : b));
     return { firstIn: null, lastOut, spanSecs: 0, hasAttendanceEvidence: true };
   }
 
@@ -57,6 +65,32 @@ export function dayBounds(sessions, opts = {}) {
     spanSecs: (first && last && last > first) ? (last - first) / 1000 : 0,
     hasAttendanceEvidence: !!first
   };
+}
+
+/* هل أول بصمة في اليوم جاءت بعد إغلاق نافذة الحضور؟
+
+   ⚠️ قرار المالك ٢٠٢٦-١٢-٠٣: «أول بصمة دخول وآخر بصمة خروج» — لكن يوماً فيه
+   بصمة وحدة بعد إغلاق النافذة كان يُقرأ دخولاً. جسر الجهاز يحفظ أول بصمة في
+   اليوم «دخول» مهما كانت الساعة، فمن نسي الدخول وبصم ٦ المساء ظهر «دخل ٦:٠٠»
+   بتأخير يوم كامل. والدمج يأخذ أبكر دخول من المصدرين، فبصمة الجهاز تغطّي
+   انصراف الجوال الصحيح أيضاً.
+
+   ⚠️ تقرأ in وout معاً لا in وحده: الجهاز يقلب الأدوار (بصمة ثانية = خروج)،
+   والدمج يجمع دخول الجهاز مع خروج الجوال في جلسة واحدة. المعيار وقت البصمة
+   لا الدور الذي حفظها به الجسر.
+
+   closesAt من checkInWindow في shifts.js — نفس حدّ زرّ الجوال بالحرف، حتى لا
+   يُسمح بشيء في شاشة ويُرفض في الحساب. بلا نافذة (يوم راحة) → false: يوم
+   الراحة مفتوح للعمل كما هو. */
+export function noValidCheckIn(sessions, closesAt) {
+  if (!(closesAt instanceof Date) || Number.isNaN(closesAt.getTime())) return false;
+  let first = null;
+  for (const s of sessions || []) {
+    for (const t of [tsToDate(s?.in), tsToDate(s?.out)]) {
+      if (t && (!first || t < first)) first = t;
+    }
+  }
+  return !!first && first > closesAt;
 }
 
 const isFullDayExcused = (r) => r?.cls === 'leave' || r?.fullDayExcused === true;
