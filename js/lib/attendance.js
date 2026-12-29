@@ -11,13 +11,13 @@ import { db, collection, query, where, getDocs } from './firebase.js';
 import { ymd, AR_DAYS } from './dates.js';
 import { tsToDate } from './format.js';
 import { resolveShift, shiftWindowFor, checkInWindow, compensableMin,
-         MISSING_OUT_AFTER_MIN, LATE_GRACE_MIN } from './shifts.js';
+         MISSING_OUT_AFTER_MIN, lateGraceMin } from './shifts.js';
 /* ⚠️ لا دورة استيراد: requests.js لا يستورد هذا الملف ولا شيء في شجرته
    (state / perms / dom / audit / dates / firebase) يصل إليه. */
 import { permWindowOpen } from './requests.js';
 import { hm } from './format.js';
 import { employeeUidsOf, requestBelongsToEmployee, permissionDisplayLabel } from './permission-link.js';
-import { dayBounds, noValidCheckIn } from './attendance-metrics.js';
+import { dayBounds, readDay } from './attendance-metrics.js';
 import { permissionWorkTime, permissionIntervalsLabel } from './permission-work-time.js';
 
 /* ═══ كل معرّفات الموظف — الحالي وما سبقه ═══
@@ -102,7 +102,7 @@ export function lastOutOf(sessions) {
 
    ⚠️ بصمة واحدة في اليوم كلّه تبقى دخولاً بلا خروج، فنسيان الانصراف
    الحقيقي ما زال يُكتشف. */
-export { dayBounds, noValidCheckIn };
+export { dayBounds, readDay };
 
 /* ── سجلات الموظف نفسه ──
    ⚠️ لا تستعمل fetchAttendance هنا. هي تستعلم بالتاريخ فقط، وقاعدة القراءة
@@ -205,12 +205,14 @@ export function permissionAuditNote(effect, firstIn, lastOut) {
 
    ⚠️ opts.compensate: تعويض التأخير ببقاء الموظف بعد الوردية. مُطفأ افتراضياً
    عمداً — شاشة «أدائي» ولوحة المنتظمين يراهما الموظف، وتعويضٌ يظهر فيهما يكشف
-   الخاصية. لا تُشغّله إلا من شاشة لا يفتحها إلا الأدمن. */
+   الخاصية. لا تُشغّله إلا من شاشة لا يفتحها إلا الأدمن.
+
+   opts.now: وقت الحساب — للاختبار وحده. */
 export function buildDailyStatus(cyc, users, requests, recs, opts = {}) {
   const compensate = !!opts.compensate;
   const recMap = {}; recs.forEach((r) => { recMap[r.employeeUid + '_' + r.date] = r; });
   const emps = users.filter((u) => u.role !== 'admin');
-  const now = new Date();
+  const now = opts.now || new Date();
   const end = (cyc.end < now) ? cyc.end : now;
   const rows = [];
   emps.forEach((u) => {
@@ -230,14 +232,15 @@ export function buildDailyStatus(cyc, users, requests, recs, opts = {}) {
       const sessions = sessionsOf(rec);
       /* اليوم بحدّيه لا بمزاوجة الجلسات — انظر dayBounds.
          ⚠️ أول بصمة بعد إغلاق نافذة الحضور ليست دخولاً (قرار ٢٠٢٦-١٢-٠٣) —
-         اليوم «نسيان بصمة الحضور» وآخر بصمة هي الخروج. انظر noValidCheckIn. */
-      const cw = checkInWindow(d, shift);
-      const noValidIn = noValidCheckIn(sessions, cw ? cw.closesAt : null);
-      const { firstIn, lastOut, spanSecs, hasAttendanceEvidence } = dayBounds(sessions, {
-        missedCheckIn: rec?.missedCheckIn === true, noValidIn
+         اليوم «نسيان بصمة الحضور» وآخر بصمة هي الخروج. انظر readDay. */
+      const { firstIn, lastOut, spanSecs, hasAttendanceEvidence } = readDay(sessions, {
+        missedCheckIn: rec?.missedCheckIn === true, gate: checkInWindow(d, shift), now
       });
       const openSess = !!firstIn && !lastOut;
       const win = shiftWindowFor(d, shift);
+      /* ⚠️ الغياب حكم لا يصدر قبل نهاية الوردية: كان من دوامه ٩ يظهر «غائب»
+         الساعة ٨ صباحاً. الصنف فارغ عمداً، فلا يدخل أي نسبة ولا عدّاد. */
+      const pending = !leave && !hasAttendanceEvidence && !!win && now < win.end;
       const permissionEffect = permissionWorkTime({
         requests,
         employee: u,
@@ -267,7 +270,7 @@ export function buildDailyStatus(cyc, users, requests, recs, opts = {}) {
           note = `دخل ${hm(firstIn)} ولم يسجّل انصراف — مضى أكثر من ساعتين على نهاية الوردية`;
         } else {
           if (win) {
-            const grace = new Date(win.start.getTime() + LATE_GRACE_MIN * 60000);
+            const grace = new Date(win.start.getTime() + lateGraceMin() * 60000);
             if (firstIn > grace) {
               const uncoveredLate = Math.max(0, Math.round(permissionEffect.lateUncoveredSecs / 60));
               /* البقاء بعد الدوام قد يعوّض مالياً، لكنه لا يمحو أن بداية اليوم
@@ -314,6 +317,8 @@ export function buildDailyStatus(cyc, users, requests, recs, opts = {}) {
         status = 'نسيان بصمة الحضور'; cls = 'missingIn';
         note = `سجّل انصرافه ${hm(lastOut)} بلا بصمة دخول — يُصحَّح بطلب`;
         if (permWindowOpen(dateStr)) note += ' · النافذة ما زالت مفتوحة';
+      } else if (pending) {
+        status = 'لم يسجّل بعد'; cls = '';
       } else {
         status = 'غائب'; cls = 'absent';
       }
@@ -337,7 +342,7 @@ export function buildDailyStatus(cyc, users, requests, recs, opts = {}) {
                   requiredSecs: win ? Math.max(0, (win.end - win.start) / 1000) : 0,
                   rec,
                   permissions: permissionEffect.approved,
-                  openSess, lateMin, compMin, excusable, hasAttendanceEvidence,
+                  openSess, pending, lateMin, compMin, excusable, hasAttendanceEvidence,
                   punctualityLateMin, punctualityEarlyMin });
     }
   });

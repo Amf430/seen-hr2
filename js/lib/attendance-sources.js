@@ -353,6 +353,8 @@ export function mergeAttendanceSources(users, sourceGroups) {
     const sessions = firstIn ? [{
       in: firstIn.raw,
       out: lastOut && lastOut.date > firstIn.date ? lastOut.raw : null,
+      /* يبقى الوسم بعد الدمج: readDay لا تقرأ دخولاً مصحَّحاً خروجاً. */
+      ...(firstIn.adjusted ? { inAdjusted: true } : {}),
       source: records.length > 1 ? 'combined' : (records[0].coll || preferred.source || '')
     }] : (missedCheckIn && lastOut ? [{
       in: null, out: lastOut.raw, source: records.length > 1 ? 'combined' : records[0].coll

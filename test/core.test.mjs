@@ -18,7 +18,7 @@ import { setSettings, setMe } from '../js/lib/state.js';
 import { resolveShift, shiftHours, shiftWindowFor, shiftText,
          workingDaysBetween, compensableMin, shiftPlansOf, planById, planUsage,
          DEFAULT_PLAN_ID, checkInWindow, checkInAllowed, attendButtonState,
-         LATE_GRACE_MIN, LATE_COMP_MAX_MIN } from '../js/lib/shifts.js';
+         LATE_GRACE_MIN, lateGraceMin, LATE_COMP_MAX_MIN } from '../js/lib/shifts.js';
 import { haversine, nearestBranch, geoRuleFor, branchesOf, activeBranches,
          REMOTE_BRANCH_ID } from '../js/lib/geo.js';
 import { canApprove, canApproveType, hasChain, chainStep, isLastStep,
@@ -330,6 +330,15 @@ eq('بلا بصمة انصراف → لا تعويض',       0, compensableMin(6
 eq('بلا وردية محدّدة → لا تعويض',      0, compensableMin(60, outAt('19:00'), null));
 eq('تأخير سالب (خطأ حساب) → صفر لا سالب', 0, compensableMin(-30, outAt('19:00'), cWin));
 eq('السقف المعلن ساعة واحدة', 60, LATE_COMP_MAX_MIN);
+
+/* سماح التأخير — رقم واحد للسجلات والمسير */
+setSettings(baseSettings({ payroll: { graceMinutes: 20 } }));
+eq('السماح المحفوظ في الإعدادات هو المعتمد', 20, lateGraceMin());
+setSettings(baseSettings({ payroll: { graceMinutes: 0 } }));
+eq('صفر محفوظ = بلا سماح، لا الافتراضي', 0, lateGraceMin());
+setSettings(baseSettings({ payroll: undefined }));
+eq('بلا إعداد محفوظ = ١٥', LATE_GRACE_MIN, lateGraceMin());
+setSettings(baseSettings());
 
 /* ═════════════════ ١٠. خطط الشفتات المتعدّدة (المرحلة ٢) ═════════════════
 
@@ -757,6 +766,8 @@ eq('⚠️ التصدير يحمل رقم الشاشة نفسه لا حسابا�
 eq('والساعات مشتقّة من ثوانيها لا محسوبة من جديد',
    Math.round((S.employees[0].secs / 3600) * 10) / 10, xrows[0]['ساعات العمل']);
 eq('نورة: ٣ أيام حضور × ٨ ساعات = ٢٤', 24, xrows[0]['ساعات العمل']);
+eq('نسيان الدخول في تصدير القسم، آخر عمود', ['بصمة دخول ناقصة', 1],
+   Object.entries(teamExportRows(teamSummaryOf([day(U('u3', 'بدر'), 'missingIn')]))[0]).at(-1));
 
 const tied = teamSummaryOf([
   day(U('u3', 'بدر'), 'present'), day(U('u3', 'بدر'), 'absent', 0, 0),

@@ -110,6 +110,7 @@ export function teamExportRows(summary) {
     'مجموع دقائق التأخير': e.lateMin,
     'ساعات العمل': Math.round((e.secs / 3600) * 10) / 10,
     'نسبة الحضور %': e.attendanceRate,
-    'نسبة الالتزام بالوقت %': e.commitmentRate
+    'نسبة الالتزام بالوقت %': e.commitmentRate,
+    'بصمة دخول ناقصة': e.missingIn
   }));
 }

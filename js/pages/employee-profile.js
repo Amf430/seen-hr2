@@ -185,8 +185,8 @@ export async function render(view, token) {
 
     const cnt = (k) => rows.filter((r) => r.cls === k).length;
     const pres = cnt('present'), late = cnt('late'), abs = cnt('absent'),
-          miss = cnt('missing'), lv = cnt('leave');
-    const total = rows.length || 1;
+          missOut = cnt('missing'), missIn = cnt('missingIn'), miss = missOut + missIn, lv = cnt('leave');
+    const total = rows.filter((r) => !r.pending).length || 1;
     const metrics = attendanceMetrics(rows);
     const ins = rows.filter((r) => r.firstIn).map((r) => r.firstIn.getHours() * 60 + r.firstIn.getMinutes());
     const avgIn = ins.length ? Math.round(ins.reduce((a, b) => a + b, 0) / ins.length) : null;
@@ -217,8 +217,8 @@ export async function render(view, token) {
       statCard({ label: 'نقص أثناء الوردية', value: pay ? hhmm(pay.gapMin || 0) : '—', ico: 'gap',
         tone: pay && pay.gapMin ? 'warn' : '',
         sub: pay ? 'غير مغطى باستئذان' : payrollUnavailable }),
-      statCard({ label: 'نسيان بصمة خروج', value: miss, ico: 'gap',
-        tone: miss ? 'warn' : 'good', sub: miss ? 'تحتاج تصحيحاً' : 'لا نواقص' }),
+      statCard({ label: 'بصمات ناقصة', value: miss, ico: 'gap',
+        tone: miss ? 'warn' : 'good', sub: miss ? `${missIn} دخول · ${missOut} خروج` : 'لا نواقص' }),
       statCard({ label: 'متوسّط وقت الحضور', ico: 'clock',
         value: avgIn !== null ? `${p2(Math.floor(avgIn / 60))}:${p2(avgIn % 60)}` : '—',
         sub: 'على أيام حضوره' })
@@ -266,13 +266,14 @@ export async function render(view, token) {
       pc.innerHTML += `
         <div class="detail-list">
           <div class="detail-line"><span class="k">الراتب الأساسي</span><span class="v money">${money(pay.salary)}</span></div>
-          <div class="detail-line"><span class="k">خصم الساعات (${hhmm(pay.lateMin + pay.earlyMin + (pay.gapMin || 0))} × ${money(pay.hourRate)})</span><span class="v money neg">− ${money(pay.dedHours)}</span></div>
+          <div class="detail-line"><span class="k">خصم الساعات (${hhmm(pay.dedMin ?? (pay.lateMin + pay.earlyMin + (pay.gapMin || 0)))} × ${money(pay.hourRate)})</span><span class="v money neg">− ${money(pay.dedHours)}</span></div>
           <div class="detail-line"><span class="k">خصم الغياب (${pay.absentDays} يوم × ${money(pay.dayRate)})</span><span class="v money neg">− ${money(pay.dedAbsent)}</span></div>
           <div class="detail-line"><span class="k">خصم إجازة بدون راتب (${pay.unpaidDays} يوم)</span><span class="v money neg">− ${money(pay.dedUnpaid)}</span></div>
           <div class="detail-line detail-line--total"><span class="k">المستحق</span><span class="v money net">${money(pay.net)}</span></div>
         </div>
         ${pay.exemptMin ? `<p class="help">أُعفي ${hhmm(pay.exemptMin)} بسبب استئذانات معتمدة.</p>` : ''}
-        ${pay.missingOut ? `<p class="help text-violet">${pay.missingOut} يوم بلا بصمة انصراف — راجعها قبل اعتماد المسير.</p>` : ''}`;
+        ${pay.missingOut ? `<p class="help text-violet">${pay.missingOut} يوم بلا بصمة انصراف — راجعها قبل اعتماد المسير.</p>` : ''}
+        ${pay.missingIn ? `<p class="help text-violet">${pay.missingIn} يوم بلا بصمة دخول — راجعها قبل اعتماد المسير.</p>` : ''}`;
       host.appendChild(pc);
     } else {
       /* ⚠️ كان `else if (showMoney)` — بقيّة من حلّ تعارض الدمج، والاسم غير
