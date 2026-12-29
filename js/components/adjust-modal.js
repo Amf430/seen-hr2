@@ -11,16 +11,16 @@
 
 import { openModal, esc, toast } from '../lib/dom.js';
 import { hm, tsToDate, fmtDate, fmtDT, decimalHoursHHMM } from '../lib/format.js';
-import { sessionsOf } from '../lib/attendance.js';
 import {
   addAdjustment, addMissingPunchPenalty, missingPunchPenaltyState
 } from '../lib/adjustments.js';
 import { hmToDate } from '../lib/dates.js';
 import { rerender } from '../lib/nav.js';
 
-export function openAdjust(rec, sessionIdx, coll) {
-  const s = sessionsOf(rec)[sessionIdx] || {};
-  const inD = tsToDate(s.in), outD = tsToDate(s.out);
+/* ⚠️ لكل حدّ هدفه: اليوم الموحّد قد يكون دخوله من الجوال وخروجه من الجهاز،
+   والتصحيح يُحفظ على سجل المصدر الذي حمل البصمة (انظر correctionTarget). */
+export function openAdjust({ rec, firstIn, lastOut, targets }) {
+  const inD = tsToDate(firstIn), outD = tsToDate(lastOut);
   const dayDate = new Date(rec.date + 'T00:00:00');
 
   const m = openModal(`
@@ -34,9 +34,7 @@ export function openAdjust(rec, sessionIdx, coll) {
     <div class="detail-list">
       <div class="detail-line"><span class="k">الموظف</span><span class="v">${esc(rec.employeeName || '—')}</span></div>
       <div class="detail-line"><span class="k">التاريخ</span><span class="v">${esc(fmtDate(dayDate))} · ${esc(rec.date)}</span></div>
-      <div class="detail-line"><span class="k">الجلسة</span><span class="v num">${sessionIdx + 1}</span></div>
-      <div class="detail-line"><span class="k">المصدر</span><span class="v">${
-        coll === 'zkAttendance' ? 'جهاز البصمة' : 'تسجيل الجوال'}</span></div>
+      <div class="detail-line"><span class="k">يُحفظ على سجل</span><span class="v" id="adjSource"></span></div>
     </div>
 
     <div class="form-row">
@@ -66,10 +64,15 @@ export function openAdjust(rec, sessionIdx, coll) {
       <button class="btn" id="adjSave">حفظ التصحيح</button>
     </div>`);
 
+  const paintSource = (field) => {
+    m.$('#adjSource').textContent = targets[field]?.coll === 'zkAttendance' ? 'جهاز البصمة' : 'الجوال';
+  };
+  paintSource('out');
   /* تبديل الحقل يملأ الوقت بالقيمة الحالية له — لا بقيمة الحقل الآخر */
   m.$('#adjField').onchange = (e) => {
     const d = e.target.value === 'in' ? inD : outD;
     m.$('#adjTime').value = d ? hm(d) : '';
+    paintSource(e.target.value);
   };
   m.$('#adjCancel').onclick = m.close;
 
@@ -92,7 +95,7 @@ export function openAdjust(rec, sessionIdx, coll) {
     const btn = m.$('#adjSave');
     btn.disabled = true; btn.textContent = 'جارٍ الحفظ…';
     try {
-      await addAdjustment({ rec, coll, sessionIdx, field, value, reason });
+      await addAdjustment({ ...targets[field], field, value, reason });
       m.close();
       toast('حُفظ التصحيح — الأصل باقٍ كما هو', 'ok');
       rerender();

@@ -213,7 +213,7 @@ export function actionItems({ workforceStats, contractStats, payroll, requests, 
   if (workforceStats && workforceStats.noSalary)
     out.push({ kind: 'danger', icon: 'money', text: `${workforceStats.noSalary} موظف بلا راتب محدّد`, page: 'employees' });
   if (payroll && payroll.missingOut)
-    out.push({ kind: 'violet', icon: 'gap', text: `${payroll.missingOut} يوم بلا بصمة انصراف`, page: 'zklog' });
+    out.push({ kind: 'violet', icon: 'gap', text: `${payroll.missingOut} يوم بلا بصمة انصراف`, page: 'attendance' });
   if (attendance && attendance.absent)
     out.push({ kind: 'warn', icon: 'alert', text: `${attendance.absent} غائب اليوم`, page: 'attendance' });
   return out;

@@ -7,7 +7,7 @@
    ═══════════════════════════════════════════════════════════════════════════ */
 
 import { tsToDate } from './format.js';
-import { mergeAttendanceSources, selectPayrollAttendance } from './attendance-sources.js';
+import { correctionTarget, mergeAttendanceSources, selectPayrollAttendance } from './attendance-sources.js';
 
 const VALID_FIELDS = new Set(['in', 'out']);
 const VALID_COLLS = new Set(['attendance', 'zkAttendance']);
@@ -90,6 +90,17 @@ export function missingPunchPenaltyState(rec, filter = {}) {
     history,
     latest: history[history.length - 1] || null
   };
+}
+
+/* أين يُسجَّل خصم البصمة الناقصة أو عكسه في يوم موحّد.
+   ⚠️ القيد الفعّال أولاً: آخر قيد لنفس الجلسة والمصدر هو النافذ، فعكسُه على
+   جلسة أخرى يترك الأول سارياً ويضيف قيداً بلا أثر. */
+export function penaltyTarget(record, field, bounds) {
+  const active = missingPunchPenaltyState(record, { field }).active[0];
+  if (!active) return correctionTarget(record, field, bounds);
+  const raw = Array.isArray(record?.__sourceRecords) ? record.__sourceRecords : [];
+  const rec = raw.find((x) => x.coll === active.coll && x.rec.employeeUid === active.employeeUid)?.rec;
+  return rec ? { coll: active.coll, rec, sessionIdx: active.sessionIdx } : null;
 }
 
 const validForRecord = (a, rec, coll) => validAttendanceAdjustment(a, coll)

@@ -14,10 +14,13 @@
    ═══════════════════════════════════════════════════════════════════════════ */
 
 import { el, esc, openModal } from '../lib/dom.js';
-import { fmtDist, fmtDT } from '../lib/format.js';
+import { fmtDist, fmtDT, hm } from '../lib/format.js';
 import { icon } from '../lib/icons.js';
 import { photosOfDate } from '../lib/photo.js';
 import { isAdmin } from '../lib/perms.js';
+import {
+  correctionTarget, dayPunches, punchPlace, punchPlaceText, punchesAt
+} from '../lib/attendance-sources.js';
 import { openAdjust } from './adjust-modal.js';
 
 /* ── الروابط ──
@@ -49,81 +52,114 @@ export function locCell(loc, dist) {
       dist != null ? esc(fmtDist(dist)) : 'الموقع'}</span></a>`;
 }
 
-/* ═══ نافذة تفصيل الجلسة ═══
-   كل ما سُجِّل عن دخول أو خروج واحد: الموقع على خريطة حيّة، المسافة عن الفرع،
-   دقّة الـ GPS، نتيجة البصمة، وصورة الإثبات إن وُجدت. */
-export async function openSessionDetail(rec, sessionIdx, isDevice) {
-  const s = (rec.sessions || [])[sessionIdx] || {};
-  const rows = [];
+/* ═══ بصمة واحدة بكل ما سُجّل عنها ═══
+   الموقع على خريطة حيّة، المسافة عن الفرع، دقّة الـ GPS، نتيجة البصمة، وصورة
+   الإثبات إن وُجدت. الحقول تُقرأ بدور البصمة في مصدرها (`field`) لا بدورها في
+   اليوم: خروج محفوظ «دخولاً» موقعُه في inLoc. */
+function punchSide(label, punch, i) {
+  if (!punch) return `<div class="loc-side"><h4>${label}</h4><p class="help">غير مسجّل.</p></div>`;
+  const place = punchPlace(punch);
+  const at = `${esc(hm(punch.date))}${place.adjusted ? ' <span class="adj-mark" title="صُحِّح يدوياً">مُصحَّح</span>' : ''}`;
+  if (place.kind !== 'mobile') return `<div class="loc-side"><h4>${label}</h4>
+    <div class="detail-list">
+      <div class="detail-line"><span class="k">الوقت</span><span class="v num">${at}</span></div>
+      <div class="detail-line"><span class="k">المصدر</span><span class="v">${esc(place.source)}</span></div>
+    </div>
+    <p class="help">البصمة من الجهاز نفسه — لا يسجّل موقعاً ولا صورة.</p></div>`;
 
-  const side = (kind) => {
-    const p = kind === 'in'
-      ? { loc: s.inLoc,  acc: s.inAcc,  dist: s.inDist,  branch: s.inBranchName,
-          mode: s.inMode, denied: s.inGeoDenied, bio: s.inBio, reason: s.inBioReason, has: s.inPhoto }
-      : { loc: s.outLoc, acc: s.outAcc, dist: s.outDist, branch: s.outBranchName,
-          mode: s.outMode, denied: s.outGeoDenied, bio: s.outBio, reason: s.outBioReason, has: s.outPhoto };
-    const label = kind === 'in' ? 'الحضور' : 'الانصراف';
-    if (!p.loc && !p.branch) return `<div class="loc-side"><h4>${label}</h4>
-      <p class="help">لا بيانات موقع مسجّلة.</p></div>`;
-    return `<div class="loc-side">
-      <h4>${label}</h4>
-      <div class="detail-list">
-        <div class="detail-line"><span class="k">المكان</span><span class="v">${esc(p.branch || '—')}</span></div>
-        <div class="detail-line"><span class="k">المسافة عن الفرع</span><span class="v num">${
-          p.dist != null ? esc(fmtDist(p.dist)) : '—'}</span></div>
-        <div class="detail-line"><span class="k">دقّة الـ GPS</span><span class="v num">${
-          p.acc != null ? '±' + esc(p.acc) + ' م' : '—'}</span></div>
-        <div class="detail-line"><span class="k">وضع التسجيل</span><span class="v">${
-          p.mode === 'remote' ? 'من أي مكان' : 'من الفرع'}</span></div>
-        <div class="detail-line"><span class="k">إذن الموقع</span><span class="v ${
-          p.denied ? 'text-red' : 'text-green'}">${p.denied ? 'مرفوض' : 'مُنِح'}</span></div>
-        <div class="detail-line"><span class="k">البصمة</span><span class="v ${
-          p.bio ? 'text-green' : 'text-muted'}">${p.bio ? 'نجحت' : esc(p.reason || 'بدونها')}</span></div>
-        <div class="detail-line"><span class="k">الإحداثيات</span><span class="v num" dir="ltr">${
-          p.loc ? esc(Number(p.loc.lat).toFixed(5)) + ', ' + esc(Number(p.loc.lng).toFixed(5)) : '—'}</span></div>
-      </div>
-      ${p.loc ? `<iframe class="loc-map" loading="lazy" referrerpolicy="no-referrer"
-          src="${esc(mapEmbed(p.loc.lat, p.loc.lng))}" title="خريطة موقع ${label}"></iframe>
-        <a class="btn ghost sm" href="${esc(mapUrl(p.loc.lat, p.loc.lng))}"
-           target="_blank" rel="noopener noreferrer">فتح في الخريطة</a>` : ''}
-      <div class="loc-photo" data-kind="${kind}"></div>
-    </div>`;
-  };
+  const s = punch.session, f = punch.field;
+  const acc = s[f + 'Acc'], denied = s[f + 'GeoDenied'], bio = s[f + 'Bio'];
+  return `<div class="loc-side">
+    <h4>${label}</h4>
+    <div class="detail-list">
+      <div class="detail-line"><span class="k">الوقت</span><span class="v num">${at}</span></div>
+      <div class="detail-line"><span class="k">المصدر</span><span class="v">${esc(place.source)}</span></div>
+      <div class="detail-line"><span class="k">المكان</span><span class="v">${esc(place.place || '—')}</span></div>
+      <div class="detail-line"><span class="k">المسافة عن الفرع</span><span class="v num">${
+        place.dist != null ? esc(fmtDist(place.dist)) : '—'}</span></div>
+      <div class="detail-line"><span class="k">دقّة الـ GPS</span><span class="v num">${
+        acc != null ? '±' + esc(acc) + ' م' : '—'}</span></div>
+      <div class="detail-line"><span class="k">وضع التسجيل</span><span class="v">${
+        s[f + 'Mode'] === 'remote' ? 'من أي مكان' : 'من الفرع'}</span></div>
+      <div class="detail-line"><span class="k">إذن الموقع</span><span class="v ${
+        denied ? 'text-red' : 'text-green'}">${denied ? 'مرفوض' : 'مُنِح'}</span></div>
+      <div class="detail-line"><span class="k">البصمة</span><span class="v ${
+        bio ? 'text-green' : 'text-muted'}">${bio ? 'نجحت' : esc(s[f + 'BioReason'] || 'بدونها')}</span></div>
+      <div class="detail-line"><span class="k">الإحداثيات</span><span class="v num" dir="ltr">${
+        place.loc ? esc(Number(place.loc.lat).toFixed(5)) + ', ' + esc(Number(place.loc.lng).toFixed(5)) : '—'}</span></div>
+    </div>
+    ${place.loc ? `<iframe class="loc-map" loading="lazy" referrerpolicy="no-referrer"
+        src="${esc(mapEmbed(place.loc.lat, place.loc.lng))}" title="خريطة موقع ${label}"></iframe>
+      <a class="btn ghost sm" href="${esc(mapUrl(place.loc.lat, place.loc.lng))}"
+         target="_blank" rel="noopener noreferrer">فتح في الخريطة</a>` : ''}
+    <div class="loc-photo" data-side="${i}"></div>
+  </div>`;
+}
 
-  rows.push(side('in'));
-  if (s.out) rows.push(side('out'));
-
+async function openPunches({ title, sub, date, sides, extra = '', adjust }) {
   const m = openModal(`
-    <h3>تفصيل الجلسة ${sessionIdx + 1} — ${esc(rec.employeeName || '')}</h3>
-    <p class="help">${esc(rec.date || '')} · ${esc(rec.shiftLabel || '')}${
-      isDevice ? ' · مصدرها جهاز البصمة (لا موقع)' : ''}</p>
-    <div class="loc-grid">${rows.join('')}</div>
+    <h3>${esc(title)}</h3>
+    <p class="help">${esc(sub)}</p>
+    <div class="loc-grid">${sides.map(([label, punch], i) => punchSide(label, punch, i)).join('')}</div>
+    ${extra}
     <div class="row">
       ${isAdmin() ? '<button class="btn ghost" id="lcFix">تصحيح يدوي</button>' : ''}
       <button class="btn ghost" id="lcClose">إغلاق</button>
     </div>`);
   m.$('#lcClose').onclick = m.close;
   const fix = m.$('#lcFix');
-  if (fix) fix.onclick = () => { m.close(); openAdjust(rec, sessionIdx, isDevice ? 'zkAttendance' : 'attendance'); };
+  if (fix) fix.onclick = () => { m.close(); openAdjust(adjust); };
 
   /* الصور تُجلب بعد فتح النافذة — لا تؤخّر ظهور بقية التفاصيل */
-  if (!isDevice && (s.inPhoto || s.outPhoto)) {
-    try {
-      const all = await photosOfDate(rec.date);
-      for (const kind of ['in', 'out']) {
-        const box = m.modal.querySelector(`.loc-photo[data-kind="${kind}"]`);
-        if (!box) continue;
-        const ph = all.find((x) => x.employeeUid === rec.employeeUid &&
-                                   x.sessionIdx === sessionIdx && x.kind === kind);
-        if (!ph) continue;
-        box.innerHTML = `<div class="loc-photo__label">صورة إثبات الموقع · ${esc(fmtDT(ph.at))}</div>
-          <img src="${esc(ph.photo)}" alt="صورة موقع التسجيل" class="loc-photo__img">`;
-      }
-    } catch (e) {
-      console.error('photos', e);
-      m.modal.querySelectorAll('.loc-photo').forEach((b) => {
-        b.innerHTML = '<p class="help text-red">تعذّر تحميل صورة الإثبات.</p>';
-      });
-    }
+  if (!sides.some(([, punch]) => punchPlace(punch)?.photo)) return;
+  try {
+    const all = await photosOfDate(date);
+    sides.forEach(([, punch], i) => {
+      const box = m.modal.querySelector(`.loc-photo[data-side="${i}"]`);
+      const ph = box && all.find((x) => x.employeeUid === punch.rec.employeeUid
+        && x.sessionIdx === punch.sessionIdx && x.kind === punch.field);
+      if (!ph) return;
+      box.innerHTML = `<div class="loc-photo__label">صورة إثبات الموقع · ${esc(fmtDT(ph.at))}</div>
+        <img src="${esc(ph.photo)}" alt="صورة موقع التسجيل" class="loc-photo__img">`;
+    });
+  } catch (e) {
+    console.error('photos', e);
+    m.modal.querySelectorAll('.loc-photo').forEach((b) => {
+      b.innerHTML = '<p class="help text-red">تعذّر تحميل صورة الإثبات.</p>';
+    });
   }
+}
+
+/* جلسة واحدة كما سجّلها مصدرها — من العرض التفصيلي. */
+export function openSessionDetail({ coll, r: rec, idx: sessionIdx }) {
+  const mine = dayPunches({ source: coll, sessions: rec.sessions, checkIn: rec.checkIn, checkOut: rec.checkOut })
+    .filter((p) => p.sessionIdx === sessionIdx).map((p) => ({ ...p, coll, rec }));
+  const inn = mine.find((p) => p.field === 'in'), out = mine.find((p) => p.field === 'out');
+  const target = { coll, rec, sessionIdx };
+  return openPunches({
+    title: `تفصيل الجلسة ${sessionIdx + 1} — ${rec.employeeName || ''}`,
+    sub: [rec.date, rec.shiftLabel].filter(Boolean).join(' · '),
+    date: rec.date,
+    sides: [['الحضور', inn], ...(out ? [['الانصراف', out]] : [])],
+    adjust: { rec, firstIn: inn?.date, lastOut: out?.date, targets: { in: target, out: target } }
+  });
+}
+
+/* يوم موحّد — الدخول والخروج كلٌّ من مصدره، وتحتهما كل بصمات اليوم الخام.
+   ⚠️ القائمة ليست زيادة: الدمج يعرض أول بصمة وآخرها ويخفي ما بينهما، والأدمن
+   الذي يراجع يوماً محلّ خلاف يحتاج أن يرى الباقي. */
+export function openDayDetail(row) {
+  const { rec, firstIn, lastOut } = row;
+  const all = dayPunches(rec);
+  return openPunches({
+    title: `تفصيل اليوم — ${row.u.name || ''}`,
+    sub: [row.dateStr, rec.shiftLabel, row.status].filter(Boolean).join(' · '),
+    date: row.dateStr,
+    sides: [['الحضور', punchesAt(rec, firstIn)[0]], ['الانصراف', punchesAt(rec, lastOut)[0]]],
+    extra: `<h4 class="mt-3">كل بصمات اليوم</h4>
+      <div class="detail-list">${all.map((p) => `<div class="detail-line">
+        <span class="k num">${esc(hm(p.date))}</span><span class="v">${esc(punchPlaceText(p))}</span></div>`).join('')}</div>`,
+    adjust: { rec, firstIn, lastOut, targets: {
+      in: correctionTarget(rec, 'in', row), out: correctionTarget(rec, 'out', row) } }
+  });
 }

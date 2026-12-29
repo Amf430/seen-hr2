@@ -7,15 +7,22 @@
    ═══════════════════════════════════════════════════════════════════════════ */
 
 import { tsToDate } from './format.js';
+import { REMOTE_LABEL } from './geo.js';
 
 export const PAYROLL_ATTENDANCE_SOURCE = Object.freeze({
   PHYSICAL: 'physical', MOBILE: 'mobile', BOTH: 'both'
 });
 
-export function payrollAttendanceSource(config) {
+const sourceOr = (config, fallback) => {
   const value = config?.attendanceSource;
-  return Object.values(PAYROLL_ATTENDANCE_SOURCE).includes(value)
-    ? value : PAYROLL_ATTENDANCE_SOURCE.PHYSICAL;
+  return Object.values(PAYROLL_ATTENDANCE_SOURCE).includes(value) ? value : fallback;
+};
+
+/* ⚠️ قرار المالك ٢٠٢٦-١٢-٢٩: بصمة الجوال معتمدة إثبات حضور مثل جهاز المكتب،
+   فغياب الإعداد يعني المصدرين معاً. كان يعني الجهاز وحده، فمن سجّل من جواله
+   حُسب غائباً في المسير وحاضراً في كل شاشة أخرى. */
+export function payrollAttendanceSource(config) {
+  return sourceOr(config, PAYROLL_ATTENDANCE_SOURCE.BOTH);
 }
 
 export function payrollSourceLabel(config) {
@@ -25,8 +32,11 @@ export function payrollSourceLabel(config) {
 }
 
 export function payrollConfigForRun(currentConfig, run) {
-  if (!run?.config) return { ...currentConfig, attendanceSource: payrollAttendanceSource(currentConfig) };
-  return { ...currentConfig, ...run.config, attendanceSource: payrollAttendanceSource(run.config) };
+  if (!run) return { ...currentConfig, attendanceSource: payrollAttendanceSource(currentConfig) };
+  /* ⚠️ لقطة بلا الحقل اعتُمدت يوم كان المسير من الجهاز وحده، فتبقى كذلك.
+     قراءتها بالافتراضي الجديد تُظهر فروقاً وهمية على رواتب صُرفت. */
+  return { ...currentConfig, ...(run.config || {}),
+    attendanceSource: sourceOr(run.config, PAYROLL_ATTENDANCE_SOURCE.PHYSICAL) };
 }
 
 export function selectPayrollAttendance(users, config, physical, mobile) {
@@ -80,36 +90,47 @@ export function attendanceSourceLabel(kind) {
    كان أقصر دوام ضاع خروجه ٢١١ دقيقة. ما دون الحدّ يبقى يوماً بلا خروج، يراه
    الأدمن ويصحّحه.
 
-   ⚠️ التصحيح المعتمد يغلب: خروج صحّحه الأدمن لا تزيحه بصمة «دخول» أحدث منه،
-   ودخول مصحَّح لا يُقرأ خروجاً.
+   ⚠️ التصحيح المعتمد يغلب المصدر الآخر في الحدّين معاً: لو صحّح الأدمن دخول
+   الجهاز إلى ٠٩:٣٠ وللجوال بصمة ٠٨:٥٥، فأخذُ الأبكر يُبطل تصحيحه بصمت. ولا
+   يُقرأ دخول مصحَّح خروجاً. والمقارنة بحدّ السجل نفسه: تصحيح جلسة ثانية في
+   اليوم لا يلغي دخول الجلسة الأولى.
 
    سجل واحد لا يُعاد تفسيره هنا: جلساته تبقى حرفياً (انظر الدمج أدناه). */
 const LAST_IN_IS_OUT_MS = 3 * 60 * 60 * 1000;
 
-function dayBoundaries(items) {
-  let firstIn = null, lastIn = null, lastOut = null, outCorrected = false;
-  const pick = (cur, raw, date, coll, wins) => {
-    if (!cur || wins(date, cur.date)) return { raw, date, colls: [coll] };
-    if (date.getTime() === cur.date.getTime()) cur.colls.push(coll);
-    return cur;
-  };
-  const earlier = (a, b) => a < b, later = (a, b) => a > b;
+const earlier = (a, b) => a < b;
+const later = (a, b) => a > b;
 
-  for (const { coll, rec } of items) {
+function pickPunch(list, wins) {
+  const corrected = list.filter((x) => x.adjusted);
+  let best = null;
+  for (const x of corrected.length ? corrected : list)
+    if (!best || wins(x.date, best.date)) best = x;
+  return best;
+}
+
+function dayBoundaries(items) {
+  const ins = [], outs = [], rawIns = [];
+  for (const { rec } of items) {
+    let recIn = null, recOut = null;
     for (const s of sessionsOfRecord(rec)) {
       const i = tsToDate(s?.in), o = tsToDate(s?.out);
       if (i) {
-        firstIn = pick(firstIn, s.in, i, coll, earlier);
-        if (!s.inAdjusted) lastIn = pick(lastIn, s.in, i, coll, later);
+        const x = { raw: s.in, date: i, adjusted: s.inAdjusted === true };
+        if (!recIn || i < recIn.date) recIn = x;
+        if (!x.adjusted) rawIns.push(x);
       }
-      if (o) {
-        lastOut = pick(lastOut, s.out, o, coll, later);
-        if (s.outAdjusted) outCorrected = true;
-      }
+      if (o && (!recOut || o > recOut.date))
+        recOut = { raw: s.out, date: o, adjusted: s.outAdjusted === true };
     }
+    if (recIn) ins.push(recIn);
+    if (recOut) outs.push(recOut);
   }
 
-  const lastInIsOut = items.length > 1 && !outCorrected && !!lastIn
+  const firstIn = pickPunch(ins, earlier);
+  const lastOut = pickPunch(outs, later);
+  const lastIn = pickPunch(rawIns, later);
+  const lastInIsOut = items.length > 1 && !lastOut?.adjusted && !!lastIn
     && lastIn.date - firstIn.date >= LAST_IN_IS_OUT_MS
     && (!lastOut || lastIn.date > lastOut.date);
   return { firstIn, lastOut: lastInIsOut ? lastIn : lastOut };
@@ -119,20 +140,18 @@ function dayBoundaries(items) {
    من الجهاز والخروج الأحدث من الجوال، لذلك لا تكفي قيمة source='combined'.
    نقرأ السجلات التي حفظها mergeAttendanceSources للتدقيق، بلا إعادة دمج أو
    تغيير أي بصمة. وعند التطابق الحقيقي نذكر المصدرين بدلاً من اختيار أحدهما
-   اعتباطاً. */
-export function attendanceBoundarySources(record) {
-  if (!record) return { inSource: '', outSource: '' };
-  const raw = Array.isArray(record.__sourceRecords) && record.__sourceRecords.length
-    ? record.__sourceRecords : [{ coll: record.source || '', rec: record }];
-  const items = raw
-    .filter((x) => x?.rec && !(record.date && x.rec.date && x.rec.date !== record.date))
-    .map(({ coll, rec }) => ({ coll: sourceKindOf(coll || rec.source || ''), rec }))
-    .filter((x) => x.coll);
-  const { firstIn, lastOut } = dayBoundaries(items);
+   اعتباطاً.
 
-  const kindOf = (kinds) => kinds.has('physical') && kinds.has('mobile') ? 'both'
-    : kinds.has('physical') ? 'physical' : kinds.has('mobile') ? 'mobile' : '';
-  return { inSource: kindOf(new Set(firstIn?.colls)), outSource: kindOf(new Set(lastOut?.colls)) };
+   ⚠️ الحدّان يأتيان من صفّ اليوم المحسوب لا من الدمج: بصمة وحيدة بعد إغلاق
+   نافذة الحضور محفوظة «دخولاً» ويقرؤها اليوم خروجاً، فمصدرها كان يُنسب لدخول
+   غير موجود ويبقى الخروج بلا مصدر. */
+export function attendanceBoundarySources(record, { firstIn = null, lastOut = null } = {}) {
+  const kindAt = (date) => {
+    const kinds = new Set(punchesAt(record, date).map((p) => sourceKindOf(p.coll)));
+    return kinds.has('physical') && kinds.has('mobile') ? 'both'
+      : kinds.has('physical') ? 'physical' : kinds.has('mobile') ? 'mobile' : '';
+  };
+  return { inSource: kindAt(firstIn), outSource: kindAt(lastOut) };
 }
 
 /* UID السجل الخام المقصود، لا UID الوثيقة الموحّدة. الدمج يطبع employeeUid
@@ -156,10 +175,97 @@ export function sourceRecordUid(record, coll = 'zkAttendance') {
    الجهاز الخام لا من السجل المدمج الذي تُعاد فيه بناء الجلسات. */
 export function missingInSlot(record, coll = 'zkAttendance') {
   const raw = Array.isArray(record?.__sourceRecords) ? record.__sourceRecords : [];
-  const src = raw.length ? (raw.find((x) => x?.coll === coll)?.rec || null) : record;
-  const sessions = sessionsOfRecord(src);
+  return emptyInSlot(raw.length ? (raw.find((x) => x?.coll === coll)?.rec || null) : record);
+}
+
+function emptyInSlot(rec) {
+  const sessions = sessionsOfRecord(rec);
   const empty = sessions.findIndex((x) => !tsToDate(x?.in));
   return Math.min(11, empty >= 0 ? empty : sessions.length);
+}
+
+const sourceRecordsOf = (record) =>
+  Array.isArray(record?.__sourceRecords) && record.__sourceRecords.length
+    ? record.__sourceRecords
+    : record ? [{ coll: record.source || '', rec: record }] : [];
+
+/* ═══ من أين جاءت البصمة ═══
+   اليوم الموحّد يعرض وقتين، والأدمن يحتاج أن يعرف أين سُجّل كل واحد: الجهاز،
+   أو الجوال وفي أي موقع. فنرجع من الوقت المعروض إلى الجلسة الخام التي حملته.
+
+   ⚠️ بالوقت لا بالدور: الخروج قد يكون محفوظاً «دخولاً» في مصدره. وعند تطابق
+   المصدرين يُقدَّم الجوال لأنه وحده يحمل موقعاً وصورة. */
+export function punchesAt(record, date) {
+  const at = tsToDate(date)?.getTime();
+  if (at == null) return [];
+  return dayPunches(record).filter((p) => p.date.getTime() === at)
+    .sort((a, b) => (sourceKindOf(a.coll) === 'mobile' ? 0 : 1) - (sourceKindOf(b.coll) === 'mobile' ? 0 : 1));
+}
+
+/* كل بصمات اليوم الخام من المصدرين بترتيب وقتها. */
+export function dayPunches(record) {
+  const out = [];
+  for (const { coll, rec } of sourceRecordsOf(record)) {
+    sessionsOfRecord(rec).forEach((session, sessionIdx) => {
+      for (const field of ['in', 'out']) {
+        const date = tsToDate(session?.[field]);
+        if (date) out.push({ coll, rec, sessionIdx, field, session, date });
+      }
+    });
+  }
+  return out.sort((a, b) => a.date - b.date);
+}
+
+export function punchPlace(punch) {
+  if (!punch) return null;
+  const { coll, rec, session, field } = punch;
+  const kind = sourceKindOf(coll);
+  const base = { kind, source: attendanceSourceLabel(kind),
+    adjusted: session?.[field + 'Adjusted'] === true };
+  if (kind !== 'mobile') return { ...base, place: '', outside: false, loc: null, dist: null, photo: false };
+  const place = session?.[field + 'BranchName'] || rec?.branchName || '';
+  return { ...base, place, outside: place === REMOTE_LABEL,
+    loc: session?.[field + 'Loc'] || null,
+    dist: session?.[field + 'Dist'] ?? null,
+    photo: session?.[field + 'Photo'] === true };
+}
+
+/* نص واحد لمكان البصمة — في الجدول والإكسل. */
+export function punchPlaceText(punch) {
+  const p = punchPlace(punch);
+  return p ? [p.source, p.place].filter(Boolean).join(' — ') : '';
+}
+
+/* ═══ أين يُكتب تصحيح يوم موحّد ═══
+   التصحيح يُحفظ على جلسة في مصدرها لا على اليوم المشتقّ. فالحدّ الموجود يُصحَّح
+   في جلسته نفسها، والخروج الناقص يُكتب على جلسة الدخول.
+
+   ⚠️ الدخول الناقص في أول خانة فارغة لا فوق الجلسة: بصمة الجهاز الوحيدة محفوظة
+   «دخولاً» وهي الخروج الفعلي، والكتابة فوقها تمسحه (انظر missingInSlot). */
+export function correctionTarget(record, field, { firstIn = null, lastOut = null } = {}) {
+  const slot = (p, sessionIdx = p.sessionIdx) => ({ coll: p.coll, rec: p.rec, sessionIdx });
+  const own = punchesAt(record, field === 'in' ? firstIn : lastOut)[0];
+  if (own) return slot(own);
+  const other = punchesAt(record, field === 'in' ? lastOut : firstIn)[0];
+  if (!other) return null;
+  return field === 'out' ? slot(other) : slot(other, emptyInSlot(other.rec));
+}
+
+/* صفوف العرض التفصيلي: كل جلسة كما سجّلها مصدرها، بلا دمج. `uid` هو الهوية
+   الموحّدة حتى لا يختفي سجل حساب سابق عند الفرز بالموظف. */
+export function sourceSessionRows(records) {
+  const rows = [];
+  for (const day of records || []) {
+    for (const { coll, rec } of sourceRecordsOf(day)) {
+      const sessions = sessionsOfRecord(rec);
+      if (!sessions.length) rows.push({ uid: day.employeeUid, coll, r: rec, idx: 0, s: null });
+      sessions.forEach((s, idx) => rows.push({ uid: day.employeeUid, coll, r: rec, idx, s }));
+    }
+  }
+  const at = (x) => (tsToDate(x.s?.in) || tsToDate(x.s?.out))?.getTime() || 0;
+  return rows.sort((a, b) =>
+    (a.r.employeeName || '').localeCompare(b.r.employeeName || '')
+    || a.r.date.localeCompare(b.r.date) || at(a) - at(b));
 }
 
 /* حالة الحضور الحيّ ودلالة مصدره — نقيّة ولا تعرف Dashboard أو DOM.

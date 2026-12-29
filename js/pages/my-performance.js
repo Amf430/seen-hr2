@@ -11,8 +11,8 @@
    اليوم: واحد يراه الموظف وآخر يُخصم به، وهذا أسوأ من ألّا يرى شيئاً.
 
    ⚠️ حالة الحضور توحّد جهاز البصمة وتسجيل الجوال في يوم واحد بلا جمع
-   الساعات مرتين. بطاقتا المصدرين أدناه تبقيان خاماً للتدقيق، أما المسير
-   فيختار مصدره من إعداد الرواتب المركزي.
+   الساعات مرتين. وكانت تحتها بطاقة لكل مصدر، وحُذفت بقرار المالك
+   ٢٠٢٦-١٢-٢٩: أيّهما بصم به الموظف يكفيه، والفصل بينهما شأن شاشة الأدمن.
 
    ⚠️ القراءة باستعلام مقيّد بـemployeeUid الحالي والسابق وبمدى التاريخ:
    قاعدة zkAttendance تسمح للموظف بسجلاته فقط، وFirestore يرفض استعلام مدى
@@ -23,10 +23,8 @@ import { el, esc } from '../lib/dom.js';
 import { db, collection, getDocs, query, where } from '../lib/firebase.js';
 import { getMe, getRequests } from '../lib/state.js';
 import { recentCyclesList, AR_DAYS, ymdKsa } from '../lib/dates.js';
-import { hhmm, hm, fmtDur, p2 } from '../lib/format.js';
-import { fetchMyAttendance, buildDailyStatus, uidsOf,
-         sessionsOf, lastOutOf } from '../lib/attendance.js';
-import { tsToDate } from '../lib/format.js';
+import { hhmm, hm, fmtDur } from '../lib/format.js';
+import { fetchMyAttendance, buildDailyStatus, uidsOf } from '../lib/attendance.js';
 import { isStale, go, rerender } from '../lib/nav.js';
 import { PERM_BACKDATE_DAYS, fixCountInCycle,
          FIX_WINDOW_DAYS, FIX_MAX_PER_CYCLE,
@@ -67,8 +65,6 @@ export async function render(view, token) {
     const cyc = cycles[+dd.value];
     host.innerHTML = '<div class="card"><div class="empty"><span class="spinner"></span> جارٍ الحساب…</div></div>';
 
-    /* ⚠️ المصدران معاً للحالة اليومية، وكل واحد يُعرض خاماً للمقارنة.
-       الموظف يسأل «بصمت وما ظهر» — وبلا عرض المصدرين لا جواب عنده. */
     let recs = [], webRecs = [], adjustments = [];
     try {
       [recs, webRecs, adjustments] = await Promise.all([
@@ -215,66 +211,8 @@ export async function render(view, token) {
         }).join('')}</tbody>
       </table>`));
     host.appendChild(dc);
-
-    /* ── المصدران جنباً إلى جنب ── */
-    host.appendChild(sourceCard('البصمة الحقيقية — جهاز ZKTeco', 'finger', recs,
-      'سجل يكتبه الجهاز في المكتب ولا يُعدَّل من التطبيق؛ دخوله في المسير يحدده إعداد مصدر الحضور.'));
-    host.appendChild(sourceCard('بصمة الجوال — تسجيل من التطبيق', 'globe', webRecs,
-      'تسجيلك الذاتي من الجوال مع موقعك؛ دخوله في المسير يحدده إعداد مصدر الحضور.'));
   }
 
   dd.onchange = draw;
   await draw();
-}
-
-/* ═══ بطاقة مصدر واحد ═══
-   ⚠️ لا تُعيد حساب «متأخر» ولا «غائب»: هذه البطاقة تعرض ما سجّله المصدر
-   حرفياً — دخول وخروج وساعات. قرار الحالة يبقى لـ buildDailyStatus وحدها
-   أعلى الصفحة، وإلا ظهر للموظف رقمان مختلفان لنفس اليوم. */
-function sourceCard(title, ico, recs, desc) {
-  const c = card('');
-  c.appendChild(sectionHead({ text: title, icon: ico }));
-  c.appendChild(el('p', 'desc', desc));
-
-  if (!recs.length) {
-    c.appendChild(empty('لا سجلات من هذا المصدر في هذه الدورة', ico));
-    return c;
-  }
-
-  const rows = [...recs].sort((a, b) => (a.date < b.date ? 1 : -1));
-  let secs = 0, days = 0, openDays = 0;
-  const body = rows.map((r) => {
-    const ss = sessionsOf(r);
-    const first = ss.length ? tsToDate(ss[0].in) : null;
-    const out = lastOutOf(ss);
-    const w = ss.reduce((a, s) => {
-      const i = tsToDate(s.in), o = tsToDate(s.out);
-      return a + ((i && o) ? (o - i) / 1000 : 0);
-    }, 0);
-    secs += w; days++;
-    if (!out) openDays++;
-    return `<tr>
-      <td class="num">${esc(r.date)}</td>
-      <td class="num text-green">${first ? hm(first) : '—'}</td>
-      <td class="num text-red">${out ? hm(out) : '—'}</td>
-      <td class="num">${ss.length}</td>
-      <td class="num">${w > 0 ? fmtDur(w) : '—'}</td></tr>`;
-  }).join('');
-
-  const g = el('div', 'statgrid');
-  g.append(
-    statCard({ label: 'أيام مسجّلة', value: days, ico: 'calendar', sub: 'في هذه الدورة' }),
-    statCard({ label: 'مجموع الساعات', value: fmtDur(secs), ico: 'clock',
-      sub: 'من أول بصمة لآخرها' }),
-    statCard({ label: 'بلا خروج', value: openDays, ico: 'gap',
-      tone: openDays ? 'warn' : 'good',
-      sub: openDays ? 'جلسات لم تُقفل ببصمة' : 'كل الجلسات مقفلة' })
-  );
-  c.appendChild(g);
-  c.appendChild(tableWrap(`
-    <table class="tight">
-      <thead><tr><th class="num">التاريخ</th><th class="num">أول دخول</th><th class="num">آخر خروج</th><th class="num">جلسات</th><th class="num">الساعات</th></tr></thead>
-      <tbody>${body}</tbody>
-    </table>`));
-  return c;
 }
