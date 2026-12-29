@@ -37,7 +37,8 @@ import { encodeJpeg, capturePhoto } from '../../js/lib/photo.js';
 import { permWindowOpen, permOldestDate } from '../../js/lib/requests.js';
 import { mergeAttendanceSources, selectPayrollAttendance } from '../../js/lib/attendance-sources.js';
 import { attendanceMetrics } from '../../js/lib/attendance-metrics.js';
-import { applyAll, adjustedUnifiedAttendance, adjustedPayrollAttendance } from '../../js/lib/adjustments.js';
+import { adjustedUnifiedAttendance, adjustedPayrollAttendance } from '../../js/lib/adjustments.js';
+import { applyAllAttendanceAdjustments } from '../../js/lib/attendance-pipeline.js';
 import { todayAttendance, payrollSummary } from '../../js/lib/hr-stats.js';
 import { attendancePresentation } from '../../js/lib/attendance-presentation.js';
 import {
@@ -511,8 +512,8 @@ const featureDay = (record, permissions=[]) => buildDailyStatus(CYC, [EMP], perm
      saved.pop().book.sheets['أداء المبيعات'][0]['ساعات العمل']);
   const actualRecord=rec(D,'08:00','15:00');
   const exportDay=featureDay(actualRecord,[intervalPerm(D,'خروج مبكر','15:00','16:00')]);
-  attendanceExport(CYC,{isDevice:true},[exportDay],
-    [{r:actualRecord,idx:0,s:actualRecord.sessions[0]}]);
+  attendanceExport(CYC,[exportDay],
+    [{coll:'attendance',r:actualRecord,idx:0,s:actualRecord.sessions[0]}]);
   const att=saved.pop().book.sheets;
   const attendanceRow=att['التقرير اليومي'][0];
   eq('Excel الحضور يعرض الوقت الرسمي والملاحظة القصيرة', {
@@ -523,10 +524,21 @@ const featureDay = (record, permissions=[]) => buildDailyStatus(CYC, [EMP], perm
     hours:attendanceRow['ساعات العمل المحتسبة'], type:attendanceRow['نوع الاستئذان'],
     note:attendanceRow['ملاحظة']
   });
-  eq('Excel التقرير الرئيسي يحتوي الأعمدة الإدارية الاثني عشر فقط', [
+  eq('Excel التقرير الرئيسي يبقي أعمدته الاثني عشر بترتيبها ومكان البصمتين في آخره', [
     'الموظف','الرقم الوظيفي','القسم','التاريخ','اليوم','الوردية','الحالة',
-    'الدخول الرسمي','الخروج الرسمي','ساعات العمل المحتسبة','نوع الاستئذان','ملاحظة'
+    'الدخول الرسمي','الخروج الرسمي','ساعات العمل المحتسبة','نوع الاستئذان','ملاحظة',
+    'مكان الدخول','مكان الخروج'
   ], Object.keys(attendanceRow));
+  {
+    const phone = { ...rec(D,'08:00',null), source:'web' }, device = { ...rec(D,'16:00',null), source:'device' };
+    Object.assign(phone.sessions[0], { inBranchName:'المكتب' });
+    const unified = mergeAttendanceSources([EMP],[
+      { coll:'zkAttendance', records:[device] }, { coll:'attendance', records:[phone] }]);
+    attendanceExport(CYC,[featureDay(unified[0],[])],null);
+    const row = saved.pop().book.sheets['التقرير اليومي'][0];
+    eq('Excel اليوم الموحّد يقول من أين سُجّل الدخول والخروج', ['الجوال — المكتب','جهاز البصمة'],
+       [row['مكان الدخول'],row['مكان الخروج']]);
+  }
   eq('Excel التقرير الرئيسي لا يعرض أعمدة التشخيص', true, [
     'دقائق استئذان محتسبة','فترات استئذان محتسبة','دقائق نقص أثناء الوردية',
     'ساعات فعلية','خروج محتسب','معرف طلب الاستئذان','تفاصيل الاستئذان'
@@ -542,7 +554,7 @@ const featureDay = (record, permissions=[]) => buildDailyStatus(CYC, [EMP], perm
   const reportLate=intervalPerm(D,'تأخير عن الدوام','09:00','09:46');
   const reportEarly=intervalPerm(D,'خروج مبكر','16:30','18:00');
   const reportDay=featureDay(reportActual,[reportLate,reportEarly]);
-  attendanceExport(CYC,{isDevice:true},[reportDay],null);
+  attendanceExport(CYC,[reportDay],null);
   const reportRow=saved.pop().book.sheets['التقرير اليومي'][0];
   eq('Excel يعرض effective in/out معاً ويبقي actual في الملاحظة', {
     in:'09:00', out:'18:00',
@@ -678,7 +690,7 @@ group('٣-ج. جدول المناوبات الأسبوعي المعتمد');
   const rosterSaved=[];
   window.XLSX={utils:{book_new:()=>({sheets:{}}),json_to_sheet:(x)=>x,
     book_append_sheet:(b,s,n)=>{b.sheets[n]=s;}},writeFile:(b)=>rosterSaved.push(b)};
-  attendanceExport(CYC,{isDevice:true},[eveningDay],null);
+  attendanceExport(CYC,[eveningDay],null);
   const exportRow=rosterSaved[0].sheets['التقرير اليومي'][0];
   eq('Reports/Excel يعرضان شفت Roster الصحيح', ['مسائي 14:00–23:00','09:00'],
     [exportRow['الوردية'],exportRow['ساعات العمل المحتسبة']]);
@@ -1030,7 +1042,7 @@ const statusOf = (recs, reqs=[]) => {
     sessions:[{ in:null, out:null }] };
   eq('وسم بلا بصمة فعلية لا يصير حضوراً', 'absent', statusOf([invalid])['2026-06-01'].cls);
 
-  const corrected = applyAll([outOnly], [{
+  const corrected = applyAllAttendanceAdjustments([outOnly], [{
     employeeUid:'e1', date:'2026-06-01', sessionIdx:0, field:'in',
     value:at('2026-06-01','08:00'), at:{ toMillis:()=>1 }
   }]);
@@ -1041,7 +1053,7 @@ const statusOf = (recs, reqs=[]) => {
 
   const inOnly = rec('2026-06-01','08:00',null);
   eq('missingOut قبل التصحيح غير منضبط', 'missing', statusOf([inOnly])['2026-06-01'].cls);
-  const fixedOut = applyAll([inOnly], [{
+  const fixedOut = applyAllAttendanceAdjustments([inOnly], [{
     employeeUid:'e1', date:'2026-06-01', sessionIdx:0, field:'out',
     value:at('2026-06-01','16:00'), at:{ toMillis:()=>1 }
   }]);
@@ -1071,7 +1083,7 @@ const statusOf = (recs, reqs=[]) => {
   eq('دمج الجهاز والجوال بعد الإغلاق = نسيان الحضور وآخر بصمة خروج',
      ['missingIn', '16:01'], [merged.cls, hm(merged.lastOut)]);
   /* التصحيح في الجلسة الجديدة (missingInSlot = 1) لا فوق البصمة المحفوظة دخولاً */
-  const loneFixed = statusOf(applyAll([loneDev], [{
+  const loneFixed = statusOf(applyAllAttendanceAdjustments([loneDev], [{
     employeeUid:'e1', date:D6, sessionIdx:1, field:'in',
     value:at(D6,'08:00'), at:{ toMillis:()=>1 }
   }]))[D6];

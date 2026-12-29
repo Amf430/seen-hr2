@@ -6,7 +6,7 @@
      • الغياب       = خصم يوم كامل
      • إجازة مدفوعة = بلا خصم · إجازة بدون راتب = خصم يوم
      • فترة استئذان معتمدة = معفاة من الخصم بلا تكرار مع وقت العمل
-     • المصدر       = يحدّده payroll.attendanceSource؛ غيابه يعني جهاز ZKTeco
+     • المصدر       = يحدّده payroll.attendanceSource؛ غيابه يعني الجهاز والجوال معاً
 
    ⚠️⚠️ قلب computePayroll منقول من النسخة القديمة. اختيار المصدر يتم قبل
    دخوله؛ لا يعرف الدالة إن كان السجل جهازاً أو جوالاً أو موحداً، ولذلك لا
@@ -23,7 +23,7 @@ import { missingPunchPenaltyState } from './attendance-pipeline.js';
 
 export function payrollConfig() {
   return { hoursPerDay: 8, daysPerMonth: 30, graceMinutes: 0,
-           attendanceSource: 'physical', ...(getSettings().payroll || {}) };
+           attendanceSource: 'both', ...(getSettings().payroll || {}) };
 }
 
 export function isUnpaidLeave(leave) {

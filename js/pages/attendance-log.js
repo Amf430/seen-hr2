@@ -5,14 +5,17 @@ import { getUsers, getRequests } from '../lib/state.js';
 import { refreshUsers } from '../lib/users.js';
 import { recentCyclesList, ymd, AR_DAYS } from '../lib/dates.js';
 import { fmtDur, hm, fmtDT, fmtDist, tsToDate, decimalHoursHHMM } from '../lib/format.js';
-import { fetchAttendance, flattenSessions, buildDailyStatus, sessionsOf } from '../lib/attendance.js';
+import { fetchAttendance, buildDailyStatus } from '../lib/attendance.js';
 import { attendanceExport } from '../lib/excel.js';
-import { locCell, openSessionDetail } from '../components/location-view.js';
-import { REMOTE_LABEL } from '../lib/geo.js';
+import { locCell, openDayDetail, openSessionDetail } from '../components/location-view.js';
+import {
+  dayPunches, punchPlace, punchPlaceText, punchesAt, sourceSessionRows
+} from '../lib/attendance-sources.js';
+import { penaltyTarget } from '../lib/attendance-pipeline.js';
 import { isStale, rerender } from '../lib/nav.js';
 import { photoUsage, purgePhotosBefore } from '../lib/photo.js';
 import {
-  adjustmentsInRange, applyAll, missingPunchPenaltyState
+  adjustedUnifiedAttendance, adjustmentsInRange, missingPunchPenaltyState
 } from '../lib/adjustments.js';
 import { openMissingPunchPenalty } from '../components/adjust-modal.js';
 import { openTypedConfirm } from '../components/review-modals.js';
@@ -23,51 +26,34 @@ import { readBridgeStatus } from '../lib/bridge-status.js';
 import { attendanceDerivedSourcesReady, attendanceExportAvailable } from '../lib/attendance-export-state.js';
 import { attendancePresentation } from '../lib/attendance-presentation.js';
 
-/* المصدران — تعريف واحد يُشتقّ منه كل شيء */
-const SOURCES = [
-  { key: 'web',    coll: 'attendance',   isDevice: false, label: 'من الجوال',
-    ico: 'globe',  hint: 'تسجيل ذاتي بالموقع الجغرافي وبصمة الجهاز' },
-  { key: 'device', coll: 'zkAttendance', isDevice: true,  label: 'جهاز البصمة',
-    ico: 'finger', hint: 'سجل قادم من جهاز ZKTeco عبر الجسر — لا يعدّله أحد' }
-];
+/* ⚠️ سجل واحد لا تبويبان (قرار المالك ٢٠٢٦-١٢-٢٩): بصمة الجوال معتمدة إثبات
+   حضور مثل جهاز المكتب، فاليوم يُقرأ منهما معاً — أول دخول وآخر خروج. كانت
+   الشاشة تفصلهما، فيظهر من دخل بالجوال وطلع من الجهاز ناقصاً في الاثنين.
 
-export async function render(view, token, opt) {
+   ⚠️ الدمج قراءة لا كتابة: المجموعتان تبقيان مستقلّتين، وقاعدة zkAttendance
+   تمنع الكتابة على السيرفر (`allow write: if false`). ولذلك يبقى مصدر كل بصمة
+   ومكانها ظاهرين للأدمن هنا — الجوال وحده يحمل موقعاً وصورة. */
+const PUNCH_COLLS = ['zkAttendance', 'attendance'];
+
+/* خلية «من أين سجّل»: المصدر، والفرع، ورابط الخريطة، ووسم الصورة. */
+function placeCell(punch) {
+  const p = punchPlace(punch);
+  if (!p) return '<span class="muted">—</span>';
+  /* علامة التصحيح — الأصل مُصحَّح، والقارئ يجب أن يعرف */
+  return `<span class="cell-sub">${esc(punchPlaceText(punch))}${
+    p.adjusted ? ' <span class="adj-mark" title="صُحِّح يدوياً">مُصحَّح</span>' : ''}${
+    p.outside ? ' <span class="pill pill--dot missing">خارج النطاق</span>' : ''}${
+    p.loc ? ' ' + locCell(p.loc, p.dist) : ''}${
+    p.photo ? ' <span class="pill pill--dot active">صورة</span>' : ''}</span>`;
+}
+
+export async function render(view, token) {
   const cycles = recentCyclesList(12);
 
-  /* ⚠️ صفحة واحدة لمصدرين — طلب المالك (٢٠٢٦-٠٨-١٣).
-     كانتا صفحتين منفصلتين في الشريط الجانبي، والأدمن يقارن بينهما باستمرار:
-     من بصم على الجهاز ولم يسجّل من جواله، والعكس. الانتقال بينهما كان يعني
-     مغادرة الصفحة وفقدان الفرز المضبوط.
-
-     ⚠️ المصدران يبقيان **مستقلّين تماماً** في البيانات: مجموعتان مختلفتان،
-     وقاعدة zkAttendance تمنع الكتابة على السيرفر (`allow write: if false`).
-     الدمج في العرض وحده — ولا يُفهم منه أن أحدهما يُغني عن الآخر.
-
-     إعادة العرض كاملةً عند التبديل: الصفحة بلا مؤقّتات ولا اشتراكات
-     (تحقّقتُ)، فلا شيء يتسرّب. والرمز token يبقى صالحاً لأننا لم ننتقل. */
-  let src = SOURCES.find((s) => s.isDevice === !!opt.isDevice) || SOURCES[0];
-  opt = { coll: src.coll, isDevice: src.isDevice };
-
   view.appendChild(pageHead('سجلات الحضور',
-    'مصدران مستقلّان — الجوال وجهاز البصمة. لا يُغني أحدهما عن الآخر.'));
+    'سجل واحد من جهاز البصمة والجوال — أول دخول وآخر خروج، ومع كل بصمة من أين سُجّلت.'));
 
-  const srcBar = el('div', 'viewtoggle viewtoggle--wide');
-  srcBar.setAttribute('role', 'group');
-  srcBar.setAttribute('aria-label', 'مصدر السجلات');
-  for (const s of SOURCES) {
-    const on = s.key === src.key;
-    const b = el('button', 'viewtoggle__btn' + (on ? ' is-on' : ''), icon(s.ico) + esc(s.label));
-    b.type = 'button';
-    b.setAttribute('aria-pressed', String(on));
-    if (!on) b.onclick = () => { view.innerHTML = ''; render(view, token, { isDevice: s.isDevice }); };
-    srcBar.appendChild(b);
-  }
-  view.appendChild(srcBar);
-
-  const head = card(null, src.hint,
-    opt.isDevice
-      ? 'سجلات قادمة من جهاز ZKTeco عبر الجسر — لا يستطيع الموظف تعديلها. مستقلة تماماً عن تسجيل الجوال.'
-      : 'سجلات يسجّلها الموظف بنفسه من جواله (موقع جغرافي + بصمة جهازه). مستقلة تماماً عن جهاز ZKTeco.');
+  const head = card('');
 
   /* ⚠️ الشهر باسمه لا بمدى الدورة. كانت القائمة تقول «26 يوليو ← 25 أغسطس
      2026 (الحالية)» — ٣٠ محرفاً تشرح تعريف الدورة في كل خيار، بينما الأدمن
@@ -90,7 +76,8 @@ export async function render(view, token, opt) {
         <option value="">كل الحالات</option>
         <option value="present">حاضر</option><option value="late">متأخر</option>
         <option value="absent">غائب</option><option value="leave">إجازة</option>
-        <option value="missing">نسيان بصمة</option>
+        <option value="missing">نسيان بصمة الخروج</option>
+        <option value="missingIn">نسيان بصمة الحضور</option>
       </select></div>
     <div class="field grow"><label for="atSearch">بحث</label><input id="atSearch" placeholder="اسم أو رقم وظيفي…"></div>`;
   head.appendChild(controls);
@@ -101,7 +88,7 @@ export async function render(view, token, opt) {
     <div class="field"><label for="atMode">طريقة العرض</label>
       <select id="atMode">
         <option value="daily">التقرير اليومي</option>
-        <option value="sessions">دخول وخروج تفصيلي</option>
+        <option value="sessions">كل البصمات بالتفصيل</option>
       </select></div>
     <div class="field"><label for="atDate">يوم محدّد</label><input id="atDate" type="date"></div>`;
   const quick = el('div', 'chipbar');
@@ -115,11 +102,13 @@ export async function render(view, token, opt) {
     'الدورة الشهرية من ٢٦ إلى ٢٥ — الشهر المعروض هو الذي تُقفل فيه الدورة.'));
   view.appendChild(head);
 
-  if (opt.isDevice) bridgeStatusCard(view);
-  else photoUsageCard(view, cycles);
-
+  /* ⚠️ توقّف الجسر يُقال فوق الجدول لا تحته: بصمات الجهاز تغيب عن السجل
+     الموحّد بصمت، فيظهر من بصم في المكتب غائباً وكأن السجل كامل. */
+  const bridgeAlert = el('div', '');
   const host = el('div', '');
-  view.appendChild(host);
+  view.append(bridgeAlert, host);
+  bridgeStatusCard(view, bridgeAlert);
+  photoUsageCard(view, cycles);
 
   /* ⚠️ الحقول موزّعة على صفّين (controls و more) بعد ترتيب الفرز — البحث في
      head يشملهما معاً. البحث في controls وحده كان يُرجع null لحقلَي «طريقة
@@ -153,20 +142,23 @@ export async function render(view, token, opt) {
     return rows.filter((r) => matchQ(r.u.name, r.u.empId));
   }
   function sessRows() {
-    let rows = flattenSessions(recs);
-    if (ddEmp.value)  rows = rows.filter((x) => x.r.employeeUid === ddEmp.value);
+    let rows = sourceSessionRows(recs);
+    if (ddEmp.value)  rows = rows.filter((x) => x.uid === ddEmp.value);
     if (inDate.value) rows = rows.filter((x) => x.r.date === inDate.value);
     return rows.filter((x) => matchQ(x.r.employeeName, x.r.employeeEmpId));
   }
 
   async function draw() {
     const idx = +ddCyc.value, cyc = cycles[idx];
-    const key = opt.coll + '#' + idx;
+    const key = String(idx);
     if (key !== loadedKey) {
       host.innerHTML = '<div class="card"><div class="empty"><span class="spinner"></span> جارٍ التحميل…</div></div>';
       try {
         await refreshUsers();
-        recs = await fetchAttendance(cyc, opt.coll);
+        /* ⚠️ المصدران معاً أو لا شيء: سقوط أحدهما وحده يحوّل أيام حاضرة إلى
+           غياب في سجل يبدو كاملاً. */
+        const [physical, mobile] = await Promise.all(PUNCH_COLLS.map((coll) => fetchAttendance(cyc, coll)));
+        let adjs = [];
         adjustmentsUnavailable = false;
         /* ── التصحيحات تُقرأ فوق الأصل ──
            ⚠️ بدون هذا كان السجل يعرض الوقت الخاطئ بعد تصحيحه: القيد يُحفظ
@@ -174,12 +166,12 @@ export async function render(view, token, opt) {
            حالها — فيظنّ أن الحفظ فشل ويكرّره. المسير كان الشاشة الوحيدة
            التي تطبّقها (payroll.js). */
         try {
-          const adjs = await adjustmentsInRange(ymd(cyc.start), ymd(cyc.end));
-          recs = applyAll(recs, adjs.filter((a) => a.coll === opt.coll));
+          adjs = await adjustmentsInRange(ymd(cyc.start), ymd(cyc.end));
         } catch (e) {
           console.error('adjustments', e);
           adjustmentsUnavailable = true;
         }
+        recs = adjustedUnifiedAttendance(getUsers(), physical, mobile, adjs);
         /* لا نثبت دورة ناقصة في الكاش: تغيير العرض أو الفلتر بعد خطأ مؤقت
            يجب أن يعيد محاولة التصحيحات، لا أن يعيد رسم الأوقات الخام للأبد. */
         loadedKey = attendanceDerivedSourcesReady({
@@ -211,9 +203,9 @@ export async function render(view, token, opt) {
       adjustmentsReady: !adjustmentsUnavailable
     });
     c.appendChild(sectionHead(
-      `${isDaily ? 'التقرير اليومي' : 'سجل الدخول/الخروج'} — ${cyc.label}`,
+      `${isDaily ? 'التقرير اليومي' : 'كل البصمات'} — ${cyc.label}`,
       canExport ? button('تصدير المعروض (Excel)', 'btn sm',
-        () => attendanceExport(cyc, opt, isDaily ? rows : null, isDaily ? null : rows)) : null));
+        () => attendanceExport(cyc, isDaily ? rows : null, isDaily ? null : rows)) : null));
 
     const bits = [];
     if (ddEmp.value) { const u = getUsers().find((x) => x.id === ddEmp.value); bits.push('الموظف: ' + (u ? u.name : '—')); }
@@ -230,22 +222,14 @@ export async function render(view, token, opt) {
 
          ⚠️ «غائب» بلا سجل إطلاقاً لا يُفتح: لا جلسة تُصحَّح. تسجيل حضور لم
          يُبصم أصلاً عملٌ آخر، ولو فُتحت النافذة لعرضت جلسة فارغة بلا معنى. */
-      const openIdxOf = (r) => {
-        const ss = sessionsOf(r.rec);
-        const i = ss.findIndex((s) => !s.out);
-        return i === -1 ? Math.max(0, ss.length - 1) : i;
-      };
       const wrap = tableWrap(`
         <table>
-          <thead><tr><th>الموظف</th><th class="num">الرقم الوظيفي</th><th class="num">التاريخ</th><th>اليوم</th><th>الحالة</th><th class="num">الدخول الرسمي</th><th class="num">الخروج الرسمي</th><th class="num">الساعات</th><th>ملاحظة</th><th>إجراء</th></tr></thead>
+          <thead><tr><th>الموظف</th><th class="num">الرقم الوظيفي</th><th class="num">التاريخ</th><th>اليوم</th><th>الحالة</th><th class="num">الدخول الرسمي</th><th>مكان الدخول</th><th class="num">الخروج الرسمي</th><th>مكان الخروج</th><th class="num">الساعات</th><th>ملاحظة</th><th>إجراء</th></tr></thead>
           <tbody>${rows.map((r, i) => {
-            const can = sessionsOf(r.rec).length > 0;
+            const can = dayPunches(r.rec).length > 0;
             const p = attendancePresentation(r);
-            const missingField = r.cls === 'missingIn' ? 'in' : r.cls === 'missing' ? 'out' : '';
-            const sessionIdx = openIdxOf(r);
-            const penalty = missingField
-              ? missingPunchPenaltyState(r.rec, { coll: opt.coll, sessionIdx, field: missingField })
-              : { minutes: 0 };
+            const penalty = missingPunchPenaltyState(r.rec);
+            const missingField = penaltyFieldOf(r, penalty);
             const actions = [
               p.hasApproved ? `<span class="pill pill--dot present">استئذان معتمد</span>
                 ${p.deductibleLateMinutes ? `<span class="pill pill--dot missing">${p.deductibleLateMinutes} د تأخير خاضعة للخصم</span>` : ''}
@@ -258,10 +242,12 @@ export async function render(view, token, opt) {
             ].filter(Boolean).join('');
             return `<tr${can ? ` data-daily="${i}" class="is-clickable"` : ''}>
             <td><b>${esc(r.u.name)}</b></td><td class="num">${esc(r.u.empId || '—')}</td>
-            <td class="num">${esc(r.dateStr)}</td><td>${AR_DAYS[r.dow]}</td>
+            <td class="num nowrap">${esc(r.dateStr)}</td><td>${AR_DAYS[r.dow]}</td>
             <td><span class="pill pill--dot ${esc(r.cls)}">${esc(r.status)}</span></td>
             <td class="num text-green">${p.officialIn ? hm(p.officialIn) : '—'}</td>
+            <td>${placeCell(punchesAt(r.rec, r.firstIn)[0])}</td>
             <td class="num text-red">${p.officialOut ? hm(p.officialOut) : '—'}</td>
+            <td>${placeCell(punchesAt(r.rec, r.lastOut)[0])}</td>
             <td class="num">${r.secs > 0 ? fmtDur(r.secs) : '—'}</td>
             <td class="cell-note"><div class="truncate" title="${esc(p.note)}">${esc(p.note)}</div></td>
             <td>${actions ? `<div class="actions-cell" style="flex-wrap:wrap">${actions}</div>`
@@ -292,66 +278,51 @@ export async function render(view, token, opt) {
         b.onclick = (e) => {
           e.stopPropagation();
           const r = rows[+b.dataset.penalty];
-          const field = r.cls === 'missingIn' ? 'in' : 'out';
-          openMissingPunchPenalty(r.rec, openIdxOf(r), opt.coll, field);
+          const field = penaltyFieldOf(r, missingPunchPenaltyState(r.rec));
+          const t = penaltyTarget(r.rec, field, r);
+          if (t) openMissingPunchPenalty(t.rec, t.sessionIdx, t.coll, field);
         };
       });
       wrap.querySelectorAll('tr[data-daily]').forEach((tr) => {
         tr.onclick = () => {
-          const r = rows[+tr.dataset.daily];
-          openSessionDetail(r.rec, openIdxOf(r), opt.isDevice);
+          openDayDetail(rows[+tr.dataset.daily]);
         };
       });
       c.appendChild(wrap);
       c.appendChild(el('p', 'help',
-        'اضغط أي صف لعرض تفصيله وتصحيحه يدوياً. الصفوف بلا أي بصمة لا تُفتح.'));
+        'اضغط أي صف لعرض كل بصماته ومواقعها وتصحيحه يدوياً. الصفوف بلا أي بصمة لا تُفتح.'));
     }
     else {
-      /* ⚠️ عمودا «الموقع» و«إثبات» جديدان، وأُضيفا قبل «المصدر» عمداً:
-         تصدير Excel يبني أعمدته في lib/excel.js بترتيبه المستقل، فترتيب
-         الشاشة لا يمسّ ملفات المالك الجاهزة. */
+      /* صفّ لكل جلسة كما سجّلها مصدرها، بلا دمج — هنا يُراجَع اليوم المختلف عليه.
+         ⚠️ «دخول» و«خروج» هنا دور البصمة في مصدرها لا في اليوم: كل مصدر يحفظ
+         أول بصمة يراها «دخولاً»، والتقرير اليومي هو الذي يحسم الدور. */
       const wrap = tableWrap(`
         <table>
-          <thead><tr><th>الموظف</th><th class="num">الرقم الوظيفي</th><th class="num">التاريخ</th><th>اليوم</th><th class="num">#</th><th>الفرع</th><th class="num">دخول</th><th class="num">خروج</th><th class="num">المدة</th>${
-            opt.isDevice ? '' : '<th>الموقع</th><th>إثبات</th>'}<th>المصدر</th></tr></thead>
+          <thead><tr><th>الموظف</th><th class="num">الرقم الوظيفي</th><th class="num">التاريخ</th><th>اليوم</th><th>المصدر</th><th class="num">#</th><th class="num">أول بصمة</th><th>مكانها</th><th class="num">آخر بصمة</th><th>مكانها</th><th class="num">المدة</th></tr></thead>
           <tbody>${rows.map((row, i) => {
             const s = row.s || {};
             const dur = (s.in && s.out) ? fmtDur((tsToDate(s.out) - tsToDate(s.in)) / 1000)
                       : (s.in ? '<span class="text-green">مفتوحة</span>' : '—');
-            const isDev = (s.source || row.r.source || (opt.isDevice ? 'device' : 'web')) === 'device';
-            const place = opt.isDevice ? 'جهاز البصمة'
-              : (s.inBranchName || row.r.branchName || (s.inMode === 'remote' ? 'عن بُعد' : '—'));
-            const outside = !opt.isDevice && (s.inMode === 'remote' ||
-              (s.inDist != null && s.inBranchName === REMOTE_LABEL));
-            /* علامة التصحيح — الأصل مُصحَّح، والقارئ يجب أن يعرف */
-            const mark = (f) => s[f + 'Adjusted'] ? '<span class="adj-mark" title="صُحِّح يدوياً">مُصحَّح</span>' : '';
+            const punch = (field) => s[field]
+              ? { coll: row.coll, rec: row.r, sessionIdx: row.idx, field, session: s } : null;
             return `<tr data-row="${i}" class="is-clickable">
               <td><b>${esc(row.r.employeeName)}</b></td><td class="num">${esc(row.r.employeeEmpId || '—')}</td>
-              <td class="num">${esc(row.r.date)}</td><td>${AR_DAYS[row.r.dow] || ''}</td>
+              <td class="num nowrap">${esc(row.r.date)}</td><td>${AR_DAYS[row.r.dow] || ''}</td>
+              <td class="nowrap">${row.coll === 'zkAttendance' ? 'جهاز البصمة' : 'الجوال'}</td>
               <td class="num">${row.idx + 1}</td>
-              <td>${esc(place)}${outside ? ' <span class="pill pill--dot missing">خارج النطاق</span>' : ''}</td>
-              <td class="num text-green">${s.in ? hm(s.in) : '—'}${mark('in')}</td>
-              <td class="num text-red">${s.out ? hm(s.out) : '—'}${mark('out')}</td>
-              <td class="num">${dur}</td>
-              ${opt.isDevice ? '' : `<td>${locCell(s.inLoc, s.inDist)}</td>
-              <td>${(s.inPhoto || s.outPhoto)
-                ? '<span class="pill pill--dot active">صورة</span>'
-                : '<span class="muted">—</span>'}</td>`}
-              <td class="cell-sub">${isDev ? 'الجهاز' : 'الجوال'}</td></tr>`;
+              <td class="num text-green">${s.in ? hm(s.in) : '—'}</td>
+              <td>${placeCell(punch('in'))}</td>
+              <td class="num text-red">${s.out ? hm(s.out) : '—'}</td>
+              <td>${placeCell(punch('out'))}</td>
+              <td class="num">${dur}</td></tr>`;
           }).join('')}</tbody>
         </table>`);
 
-      /* الصف كله يفتح التفصيل — عدا ضغط رابط الخريطة نفسه.
-         ⚠️ كان مشروطاً بـ !opt.isDevice، فكانت صفوف جهاز البصمة غير قابلة
-         للنقر إطلاقاً — ومعها زرّ «تصحيح يدوي» داخل النافذة. أي أن أكثر
-         الحالات حاجةً للتصحيح (موظف نسي بصمة الانصراف على الجهاز) كانت
-         الحالة الوحيدة التي لا يُوصل إليها. نافذة التفصيل تتعامل مع
-         isDevice أصلاً وتمرّر 'zkAttendance' للتصحيح — كانت جاهزة ولم تُوصَل. */
+      /* الصف كله يفتح التفصيل — عدا ضغط رابط الخريطة نفسه. */
       wrap.querySelectorAll('tr[data-row]').forEach((tr) => {
         tr.onclick = (e) => {
           if (e.target.closest('a')) return;
-          const row = rows[+tr.dataset.row];
-          openSessionDetail(row.r, row.idx, opt.isDevice);
+          openSessionDetail(rows[+tr.dataset.row]);
         };
       });
       c.appendChild(wrap);
@@ -369,8 +340,16 @@ export async function render(view, token, opt) {
   await draw();
 }
 
-/* بطاقة حالة الجسر — تظهر في صفحة جهاز البصمة فقط */
-async function bridgeStatusCard(host) {
+/* الحقل الذي يخصّه خصم البصمة الناقصة.
+   ⚠️ الخصم القائم يُعرض ولو اكتمل اليوم لاحقاً من المصدر الآخر: المسير يطبّقه
+   ما دام فعّالاً، وإخفاؤه مع «نسيان البصمة» يترك خصماً لا سبيل لعكسه. */
+function penaltyFieldOf(r, penalty) {
+  return r.cls === 'missingIn' || penalty.byField.in ? 'in'
+    : r.cls === 'missing' || penalty.byField.out ? 'out' : '';
+}
+
+/* بطاقة حالة الجسر، وتنبيه فوق الجدول حين لا تصل بصمات الجهاز */
+async function bridgeStatusCard(host, alertHost) {
   const c = card('');
   c.innerHTML = '<div class="empty"><span class="spinner"></span> جارٍ قراءة حالة الجسر…</div>';
   host.appendChild(c);
@@ -389,6 +368,7 @@ async function bridgeStatusCard(host) {
   }
 
   if (state.status === 'missing') {
+    warnBridgeDown(alertHost);
     c.innerHTML = `<h3>حالة جسر البصمة</h3>
       <div class="callout callout--warn"><b class="callout__title">لم يُسجّل الجسر أي نبض بعد</b>
       <div class="help">شغّل <b>zk_bridge.py</b> على الكمبيوتر المتصل بشبكة الجهاز.</div></div>`;
@@ -401,6 +381,7 @@ async function bridgeStatusCard(host) {
   const mins = last ? Math.round((Date.now() - last.getTime()) / 60000) : 9999;
   const alive = mins < 15;
   const unk = d.unknownIds || [];
+  if (!alive || !d.deviceOk) warnBridgeDown(alertHost, last);
 
   c.innerHTML = `<h3>حالة جسر البصمة</h3>
     <div class="detail-list">
@@ -418,7 +399,10 @@ async function bridgeStatusCard(host) {
       افتح «ملفات الموظفين» واكتب الرقم في حقل «الرقم الوظيفي» للموظف الصحيح.</div></div>` : ''}`;
 }
 
-export { sessionsOf };
+function warnBridgeDown(host, last) {
+  host.appendChild(callout('warn', 'بصمات جهاز المكتب لا تصل الآن',
+    `${last ? `آخر اتصال ${fmtDT(last)}. ` : ''}بصمات الجهاز الجديدة ما وصلت، فيظهر أصحابها ناقصين أو غائبين حتى يعود الجسر — التفاصيل أسفل الصفحة.`));
+}
 
 /* ═══════════════════════════════════════════════════════════════════════════
    استهلاك صور إثبات الموقع.

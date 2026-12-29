@@ -5,6 +5,8 @@ import { attendPanel } from '../components/attend-panel.js';
 import { cycleOf, ymd, AR_DAYS } from '../lib/dates.js';
 import { fmtDur, hm } from '../lib/format.js';
 import { sessionsOf, workedSecs, dayBounds, fetchMyAttendance, uidsOf } from '../lib/attendance.js';
+import { adjustmentsForUsers, adjustedUnifiedAttendance } from '../lib/adjustments.js';
+import { dayPunches, punchPlace } from '../lib/attendance-sources.js';
 import { permissionWorkTime } from '../lib/permission-work-time.js';
 import { resolveShift, shiftWindowFor } from '../lib/shifts.js';
 import { isStale } from '../lib/nav.js';
@@ -24,7 +26,7 @@ export function dayWork(rec, deptName, emp, requests) {
   if (isNaN(d)) return { secs: workedSecs(sessions).secs };
   const sh = resolveShift(rec.date, d.getDay(), deptName, emp);
   const w  = shiftWindowFor(d, sh);
-  /* خط الأساس هنا يبقى مجموع جلسات الجوال كما كان؛ لا نبدّله إلى span.
+  /* خط الأساس هنا يبقى مجموع الجلسات كما كان؛ لا نبدّله إلى span.
      الاستئذان يضيف فترته فقط، وMid المعتمد هو وحده الذي يطلب اتحاد الجلسات. */
   const rawSecs = workedSecs(sessions, w ? w.end.getTime() : null).secs;
   const { firstIn, lastOut } = dayBounds(sessions);
@@ -36,6 +38,12 @@ export function dayWork(rec, deptName, emp, requests) {
   return { secs: lastOut ? effect.effectiveSecs : rawSecs, effect,
     shiftStart: w ? w.start : null, shiftEnd: w ? w.end : null };
 }
+
+/* مكان أول بصمة. الجهاز لا يسجّل فرعاً، فيُذكر باسمه. */
+const placeOf = (r) => {
+  const p = punchPlace(dayPunches(r)[0]);
+  return p ? (p.place || p.source) : '—';
+};
 
 export async function render(view, token) {
   attendPanel(view);
@@ -49,10 +57,18 @@ export async function render(view, token) {
   const host = el('div', '', '<div class="empty"><span class="spinner"></span> جارٍ التحميل…</div>');
   view.appendChild(host);
 
-  /* الموظف يقرأ سجلاته هو فقط — القاعدة ترفض استعلاماً غير مقيّد به،
-     فنفلتر محلياً بعد الجلب المقيّد بالتاريخ ونتعامل مع الرفض بهدوء. */
+  /* الموظف يقرأ سجلاته هو فقط — القاعدة ترفض استعلاماً غير مقيّد به.
+     ⚠️ المصدران معاً: كانت الصفحة تقرأ الجوال وحده، فمن بصم على جهاز المكتب
+     لا يجد يومه هنا ويجده في «أدائي». */
   let mine = [];
-  try { mine = await fetchMyAttendance(cyc, uidsOf(me), 'attendance'); }
+  try {
+    const [zk, web, adjustments] = await Promise.all([
+      fetchMyAttendance(cyc, uidsOf(me), 'zkAttendance'),
+      fetchMyAttendance(cyc, uidsOf(me), 'attendance'),
+      adjustmentsForUsers([me], ymd(cyc.start), ymd(cyc.end))
+    ]);
+    mine = adjustedUnifiedAttendance([me], zk, web, adjustments);
+  }
   catch (e) {
     console.error(e);
     if (isStale(token)) return;
@@ -72,7 +88,7 @@ export async function render(view, token) {
   const sg = el('div', 'statgrid');
   sg.append(
     statCard({ label: 'أيام حضور', value: mine.length, ico: 'calendar',
-      sub: 'سجّلت فيها من جوالك' }),
+      sub: 'من الجهاز أو الجوال' }),
     statCard({ label: 'مجموع ساعات الدورة', value: fmtDur(totalSecs), ico: 'clock',
       sub: 'بعد الاستئذانات المعتمدة' }),
     statCard({ label: 'متوسّط اليوم', value: fmtDur(totalSecs / mine.length), ico: 'chart',
@@ -98,7 +114,7 @@ export async function render(view, token) {
         return `<tr>
           <td class="num">${esc(r.date)}</td>
           <td>${AR_DAYS[isNaN(d) ? 0 : d.getDay()]}</td>
-          <td>${esc(r.branchName || '—')}</td>
+          <td>${esc(placeOf(r))}</td>
           <td class="num text-green">${p.officialIn ? hm(p.officialIn) : '—'}</td>
           <td class="num text-red">${p.officialOut ? hm(p.officialOut) : '<span class="pill pill--dot missing">مفتوحة</span>'}</td>
           <td class="num">${ss.length}</td>

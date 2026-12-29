@@ -15,7 +15,7 @@ import { sessionsOf, flattenSessions, fetchAttendance } from './attendance.js';
 import { requestsInCycle } from './dates.js';
 import { payrollConfig } from './payroll.js';
 import { permissionExportFields } from './permission-link.js';
-import { payrollSourceLabel } from './attendance-sources.js';
+import { payrollSourceLabel, punchesAt, punchPlaceText } from './attendance-sources.js';
 import { attendancePresentation } from './attendance-presentation.js';
 
 const X = () => window.XLSX;
@@ -129,8 +129,7 @@ export async function monthlyExport(cyc, allRequests) {
 }
 
 /* ═══ سجل الحضور المعروض ═══ */
-export function attendanceExport(cyc, opt, dailyRowsList, sessRowsList) {
-  const tag = opt.isDevice ? 'بصمات_الجهاز' : 'حضور_الموقع';
+export function attendanceExport(cyc, dailyRowsList, sessRowsList) {
   const sheets = [];
   if (dailyRowsList) {
     sheets.push(['التقرير اليومي', dailyRowsList.map((r) => {
@@ -146,7 +145,10 @@ export function attendanceExport(cyc, opt, dailyRowsList, sessRowsList) {
       'نوع الاستئذان': p.permissionType,
       /* التقرير الرئيسي موجز؛ البصمات الفعلية تبقى في سجل الجلسات، وتظهر
          هنا فقط حين تختلف عن الوقت الرسمي بسبب استئذان معتمد. */
-      'ملاحظة': p.hasApproved ? p.note : (r.note || '')
+      'ملاحظة': p.hasApproved ? p.note : (r.note || ''),
+      /* في النهاية دائماً — إدراجهما بجانب الوقتين يزحزح أعمدة ملفات المالك */
+      'مكان الدخول': punchPlaceText(punchesAt(r.rec, r.firstIn)[0]),
+      'مكان الخروج': punchPlaceText(punchesAt(r.rec, r.lastOut)[0])
     }); })]);
   }
   if (sessRowsList) {
@@ -159,13 +161,13 @@ export function attendanceExport(cyc, opt, dailyRowsList, sessRowsList) {
         'التاريخ': row.r.date, 'اليوم': AR_DAYS[row.r.dow] || '', 'الوردية': row.r.shiftLabel || '',
         'الجلسة': row.idx + 1,
         'وقت الحضور': hm(s.in), 'وقت الانصراف': hm(s.out), 'ساعات العمل': hours,
-        'المصدر': (s.source || row.r.source || (opt.isDevice ? 'device' : 'web')) === 'device' ? 'جهاز البصمة' : 'الموقع',
+        'المصدر': row.coll === 'zkAttendance' ? 'جهاز البصمة' : 'الجوال',
         /* عمود جديد — في النهاية دائماً، ومن الجلسة نفسها لا من جذر الوثيقة */
         'الفرع': s.inBranchName || row.r.branchName || ''
       };
     })]);
   }
-  saveBook(sheets, `${tag}_${cyc.key}.xlsx`);
+  saveBook(sheets, `سجلات_الحضور_${cyc.key}.xlsx`);
   toast('تم تصدير المعروض', 'ok');
 }
 

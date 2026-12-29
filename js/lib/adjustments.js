@@ -26,7 +26,7 @@ import { logAction } from './audit.js';
 import { tsToDate } from './format.js';
 import { employeeUidsOf } from './permission-link.js';
 import {
-  applyAttendanceAdjustments, applyAllAttendanceAdjustments,
+  applyAttendanceAdjustments,
   adjustedUnifiedAttendance, adjustedPayrollAttendance,
   missingPunchPenaltyState, MISSING_PUNCH_ADJUSTMENT
 } from './attendance-pipeline.js';
@@ -150,11 +150,6 @@ export async function adjustmentsForAttendanceRecords(sources) {
    fetchAttendance مشتركة بين عدة شاشات، وتعديلها في مكانه يسرّب التصحيح إلى
    حسابات لم تطلبه. */
 export const applyAdjustments = applyAttendanceAdjustments;
-
-/* تطبيق دفعة كاملة — يُستدعى مرة واحدة بعد الجلب بدل مرة لكل صف */
-export function applyAll(recs, adjustments) {
-  return applyAllAttendanceAdjustments(recs, adjustments);
-}
 
 export {
   tsToDate, adjustedUnifiedAttendance, adjustedPayrollAttendance,
