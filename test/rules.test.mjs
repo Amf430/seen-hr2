@@ -443,6 +443,10 @@ await check('arbitrary string as photo',             false, () => setDoc(doc(emp
 await check('oversized photo (free-tier abuse)',     false, () => setDoc(doc(emp, pid()), photo({ photo: 'data:image/jpeg;base64,' + 'A'.repeat(260000) })));
 await check('extra field smuggled in',               false, () => setDoc(doc(emp, pid()), photo({ note: 'x' })));
 await check('sessionIdx out of range',               false, () => setDoc(doc(emp, pid()), photo({ sessionIdx: 99 })));
+await check('latitude as a long string',             false, () => setDoc(doc(emp, pid()), photo({ lat: 'x'.repeat(5000) })));
+await check('latitude outside the globe',            false, () => setDoc(doc(emp, pid()), photo({ lat: 121.5 })));
+await check('longitude as a map',                    false, () => setDoc(doc(emp, pid()), photo({ lng: { v: 39 } })));
+await check('accuracy as a string',                  false, () => setDoc(doc(emp, pid()), photo({ acc: 'قريب' })));
 await check('unknown kind',                          false, () => setDoc(doc(emp, pid()), photo({ kind: 'lunch' })));
 await check('suspended uploads a photo',             false, () => setDoc(doc(susp, `attendancePhotos/suspU_${ymdKsa()}_0_in`), photo({ employeeUid: 'suspU', employeeName: 'معلّق' })));
 await check('employee reads photos of others',       false, () => getDocs(collection(emp, 'attendancePhotos')));
@@ -1853,9 +1857,9 @@ const rAtt = (over = {}) => attDoc({
   employeeUid: 'remoteU', employeeName: 'رامي', employeeEmpId: '108',
   workMode: 'remote', branchId: 'remote', branchName: 'عن بُعد', ...over
 });
-const withPhoto = (idx, kind, attData) => {
+const withPhoto = (idx, kind, attData, over = {}) => {
   const b = writeBatch(remote);
-  b.set(rPhotoRef(idx, kind), rPhoto(idx, kind));
+  b.set(rPhotoRef(idx, kind), { ...rPhoto(idx, kind), ...over });
   b.set(rAttRef(), attData, { merge: true });
   return b.commit();
 };
@@ -1864,6 +1868,7 @@ const rClean = (...paths) => env.withSecurityRulesDisabled(async (c) => {
 });
 const rPhotoPath = (idx, kind) => `attendancePhotos/remoteU_${rDate}_${idx}_${kind}`;
 const rOpenIn = async () => (await getDoc(rAttRef())).data().sessions;
+const HERE = { lat: 21.5, lng: 39.1 };      /* موقع photo() وsession() */
 
 await check('remote check-in WITHOUT a photo', false,
   () => setDoc(rAttRef(), rAtt(), { merge: true }));
@@ -1880,6 +1885,22 @@ await rClean(rPhotoPath(0, 'out'));
 await check('photo for another session index', false,
   () => withPhoto(1, 'in', rAtt()));
 await rClean(rPhotoPath(1, 'in'));
+
+/* ⚠️ موقع البصمة هو موقع الصورة — الاثنان يُقرآن لحظة الالتقاط */
+const inAt = (inLoc) => rAtt({ sessions: [session({ inLoc })] });
+await check('PLACE: photo taken 1 km from the punch', false,
+  () => withPhoto(0, 'in', inAt(HERE), { lat: 21.509 }));
+await check('PLACE: same latitude, other longitude', false,
+  () => withPhoto(0, 'in', inAt(HERE), { lng: 39.11 }));
+await check('PLACE: punch with a place, photo without', false,
+  () => withPhoto(0, 'in', inAt(HERE), { lat: null, lng: null }));
+await check('PLACE: photo with a place, punch without', false,
+  () => withPhoto(0, 'in', inAt(null)));
+await check('PLACE: punch with no inLoc field at all', false,
+  () => withPhoto(0, 'in', rAtt({ sessions: [{ in: Timestamp.now(), out: null, source: 'web' }] })));
+await check('PLACE: neither has one (location denied)', true,
+  () => withPhoto(0, 'in', inAt(null), { lat: null, lng: null, acc: null }));
+await rClean(`attendance/remoteU_${rDate}`, rPhotoPath(0, 'in'));
 await check('remote check-in WITH its photo in the batch', true,
   () => withPhoto(0, 'in', rAtt()));
 
@@ -1887,14 +1908,22 @@ await check('remote check-out WITHOUT a photo', false, async () => {
   const s = await rOpenIn();
   return setDoc(rAttRef(), { sessions: [{ ...s[0], out: Timestamp.now() }] }, { merge: true });
 });
+await check('PLACE: check-out compared with outLoc, not inLoc', false, async () => {
+  const s = await rOpenIn();
+  return withPhoto(0, 'out', { sessions: [{ ...s[0], out: Timestamp.now(), outLoc: { lat: 21.6, lng: 39.1 } }] });
+});
 await check('remote check-out WITH its photo in the batch', true, async () => {
   const s = await rOpenIn();
-  return withPhoto(0, 'out', { sessions: [{ ...s[0], out: Timestamp.now() }] });
+  return withPhoto(0, 'out', { sessions: [{ ...s[0], out: Timestamp.now(), outLoc: HERE }] });
 });
 
 await check('second remote check-in WITHOUT a photo', false, async () => {
   const s = await rOpenIn();
   return setDoc(rAttRef(), { sessions: [...s, session()] }, { merge: true });
+});
+await check('PLACE: second check-in compared with its own place', false, async () => {
+  const s = await rOpenIn();
+  return withPhoto(1, 'in', { sessions: [...s, session({ inLoc: { lat: 21.6, lng: 39.1 } })] });
 });
 await check('second remote check-in WITH its photo', true, async () => {
   const s = await rOpenIn();
@@ -1904,7 +1933,9 @@ await check('second remote check-in WITH its photo', true, async () => {
 /* الانصراف بلا دخول — نفس الشرط على صورة 'out' */
 await rClean(`attendance/remoteU_${rDate}`, rPhotoPath(0, 'out'));
 const rOutOnly = () => rAtt({ missedCheckIn: true,
-  sessions: [{ in: null, out: Timestamp.now(), source: 'web' }] });
+  sessions: [{ in: null, out: Timestamp.now(), outLoc: HERE, source: 'web' }] });
+await check('PLACE: departure-only from another place', false,
+  () => withPhoto(0, 'out', rOutOnly(), { lat: 21.6 }));
 await check('remote departure-only WITHOUT a photo', false,
   () => setDoc(rAttRef(), rOutOnly()));
 await check('remote departure-only WITH its photo', true,

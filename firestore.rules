@@ -139,12 +139,22 @@ service cloud.firestore {
        photo.js (كاميرا حيّة بلا حقل ملف) — هنا: لا جلسة بلا صورة، ولا صورة
        من وقت آخر.
 
+       ⚠️ وموقع البصمة هو موقع الصورة (٢٠٢٦-١٢-٢٩): الاثنان يُقرآن لحظة
+       الالتقاط، فاختلافهما يعني أن أحدهما من مكان آخر. وبصمة بلا موقع تقابلها
+       صورة بلا موقع: غياب الموقع مسموح لهم من قبل، ويظهر للأدمن «مرفوض».
+
        غياب workMode ⇒ onsite ⇒ سلوك اليوم حرفياً. */
     function isRemoteWorker() { return me().get('workMode', 'onsite') == 'remote'; }
+    function samePlace(shot, loc) {
+      return loc == null
+        ? shot.get('lat', null) == null && shot.get('lng', null) == null
+        : shot.lat == loc.lat && shot.lng == loc.lng;
+    }
     function photoInThisWrite(date, idx, kind) {
       let pid = request.auth.uid + '_' + date + '_' + string(idx) + '_' + kind;
       let path = /databases/$(database)/documents/attendancePhotos/$(pid);
-      return existsAfter(path) && getAfter(path).data.at == request.time;
+      return existsAfter(path) && getAfter(path).data.at == request.time
+        && samePlace(getAfter(path).data, d().sessions[idx].get(kind + 'Loc', null));
     }
     function remotePhotoOk(date, idx, kind) {
       return !isRemoteWorker() || photoInThisWrite(date, idx, kind);
@@ -1174,6 +1184,8 @@ service cloud.firestore {
        إضافة فقط: الموظف يكتب ولا يقرأ ولا يعدّل ولا يحذف — فلا يقدر يستبدل
        صورة أمس بصورة اليوم، ولا يتصفّح صور زملائه.                        */
     match /attendancePhotos/{id} {
+      /* ⚠️ بلا فحص النوع كانت الخانة تقبل نصاً بأي طول — والصورة وحدها لها سقف */
+      function coordOk(v, max) { return v == null || (v is number && v >= -max && v <= max); }
       allow read: if isAdmin() || sameDept();
       allow create: if isActive()
         && id.split('_')[0] == request.auth.uid       /* uid_YYYY-MM-DD_idx */
@@ -1188,7 +1200,10 @@ service cloud.firestore {
         && d().sessionIdx is int && d().sessionIdx >= 0 && d().sessionIdx < 12
         && d().photo is string
         && d().photo.matches('^data:image/jpeg;base64,[A-Za-z0-9+/=]+$')
-        && d().photo.size() <= 250000;
+        && d().photo.size() <= 250000
+        && coordOk(d().get('lat', null), 90)
+        && coordOk(d().get('lng', null), 180)
+        && (d().get('acc', null) == null || d().acc is number);
       allow update, delete: if isAdmin();
     }
 
