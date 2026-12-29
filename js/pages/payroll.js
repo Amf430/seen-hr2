@@ -7,7 +7,7 @@ import { money, hhmm, fmtDT } from '../lib/format.js';
 import { fetchAttendance } from '../lib/attendance.js';
 import { computePayroll, payrollConfig } from '../lib/payroll.js';
 import { payrollExport } from '../lib/excel.js';
-import { approveRun, getRun, diffAgainstRun } from '../lib/payroll-runs.js';
+import { approveRun, getRun, diffAgainstRun, sameRulesAsRun } from '../lib/payroll-runs.js';
 import { adjustmentsInRange, adjustedPayrollAttendance } from '../lib/adjustments.js';
 import { openTypedConfirm } from '../components/review-modals.js';
 import { go, isStale, rerender } from '../lib/nav.js';
@@ -27,7 +27,7 @@ export async function render(view, token) {
 
   const head = card(null, null, 'money',
     `قيمة اليوم = الراتب ÷ ${cfg.daysPerMonth} · قيمة الساعة = قيمة اليوم ÷ ${cfg.hoursPerDay}. ` +
-    `الخصم بالساعات للتأخير والخروج المبكر والفجوة غير المغطاة، والغياب بخصم يوم كامل. المصدر: ${payrollSourceLabel(cfg)}.`);
+    `الخصم بالساعات للتأخير والخروج المبكر والفجوة غير المغطاة، والغياب بخصم يوم كامل. خصم اليوم الواحد لا يتجاوز قيمة يوم. المصدر: ${payrollSourceLabel(cfg)}.`);
   const dd = el('select', 'select-lg');
   dd.innerHTML = cycles.map((c, i) =>
     `<option value="${i}">${esc(c.label)}${i === 0 ? ' (الحالية — غير مكتملة)' : ''}</option>`).join('');
@@ -54,8 +54,12 @@ export async function render(view, token) {
     const effectiveCfg = payrollConfigForRun(cfg, run);
     const source = payrollAttendanceSource(effectiveCfg);
     let physical = [], mobile = [], adjs = [], freshRows = [];
+    const comparable = !run || sameRulesAsRun(run);
+    /* ⚠️ مسير اعتُمد بقواعد أقدم لا يُقارن: الفرق سببه القاعدة، والشاشة كانت
+       ستقول «البيانات تغيّرت بعده» على رواتب صُرفت صحيحة. */
     try {
-        await refreshUsers();
+      await refreshUsers();
+      if (comparable) {
         const loaded = await Promise.all([
           loadRequiredAttendanceSources({
             ...(source !== PAYROLL_ATTENDANCE_SOURCE.MOBILE
@@ -71,6 +75,7 @@ export async function render(view, token) {
         const recs = adjustedPayrollAttendance(
           getUsers(), effectiveCfg, physical, mobile, adjs);
         freshRows = computePayroll(cyc, getUsers(), getRequests(), recs, { config: effectiveCfg });
+      }
     } catch (e) {
       console.error(e);
       if (!run) {
@@ -106,7 +111,7 @@ export async function render(view, token) {
         'يُستخدم المصدر المحفوظ مع المسير المعتمد، حتى لو تغيّر إعداد الشركة لاحقاً.'));
       if (!freshRows.length) {
         host.appendChild(callout('info', 'المقارنة الحية غير متاحة',
-          'الأرقام المعروضة من اللقطة المجمدة نفسها؛ لم يُعد تفسيرها من بيانات اليوم.'));
+          (comparable ? '' : 'اعتُمد هذا المسير بقواعد حساب أقدم من الحالية. ') + 'الأرقام المعروضة من اللقطة المجمدة نفسها؛ لم يُعد تفسيرها من بيانات اليوم.'));
       } else if (drift.length) {
         const dc = card('فروق ظهرت بعد الاعتماد', 'الأرقام أدناه محسوبة الآن — المعتمَد هو ما في اللقطة.', 'alert');
         dc.appendChild(tableWrap(`
@@ -132,6 +137,9 @@ export async function render(view, token) {
     if (tot.missingOut)
       host.appendChild(callout('violet', `${tot.missingOut} يوم بلا بصمة انصراف`,
         'في هذه الأيام حُسبت ساعات الوردية المطلوبة ناقص التأخير. راجعها قبل اعتماد المسير.'));
+    if (tot.missingIn)
+      host.appendChild(callout('violet', `${tot.missingIn} يوم بلا بصمة دخول`,
+        'لا يُخصم عليها إلا الخروج المبكر المسجَّل، ولا يُخصم على نسيان الدخول نفسه إلا إذا حدّدت «ساعات الخصم» من سجلات الحضور. راجعها قبل اعتماد المسير.'));
 
     const g = grid(4);
     g.append(
@@ -176,7 +184,7 @@ export async function render(view, token) {
     rowsPay.forEach((r) => {
       const tr = el('tr', 'row-clickable');
       tr.innerHTML = `
-        <td><b>${esc(r.u.name)}</b>${r.missingOut ? ` <span class="pill pill--dot missing">${r.missingOut} بلا انصراف</span>` : ''}${compBadge(r)}</td>
+        <td><b>${esc(r.u.name)}</b>${r.missingOut ? ` <span class="pill pill--dot missing">${r.missingOut} بلا انصراف</span>` : ''}${r.missingIn ? ` <span class="pill pill--dot missing">${r.missingIn} بلا دخول</span>` : ''}${compBadge(r)}</td>
         <td>${esc(r.u.department || '—')}</td>
         <td class="money">${r.salary ? money(r.salary) : '<span class="text-red">—</span>'}</td>
         <td class="money">${money(r.hourRate)}</td>
@@ -226,6 +234,7 @@ function confirmApprove(cyc, rowsPay, config) {
   const net = rowsPay.reduce((a, r) => a + r.net, 0);
   const noSalary = rowsPay.filter((r) => !r.salary).length;
   const missing = rowsPay.reduce((a, r) => a + r.missingOut, 0);
+  const missingIn = rowsPay.reduce((a, r) => a + r.missingIn, 0);
 
   openTypedConfirm({
     title: `اعتماد مسير ${cyc.label}`,
@@ -233,6 +242,7 @@ function confirmApprove(cyc, rowsPay, config) {
            <br><br>عدد الموظفين <b>${rowsPay.length}</b> · إجمالي المستحق <b>${esc(money(net))}</b> ريال
            ${noSalary ? `<br><br><b>تنبيه:</b> ${noSalary} موظف بلا راتب محدّد — سيُعتمدون بصفر.` : ''}
            ${missing ? `<br><b>تنبيه:</b> ${missing} يوم بلا بصمة انصراف — صحّحها أولاً إن أردت.` : ''}
+           ${missingIn ? `<br><b>تنبيه:</b> ${missingIn} يوم بلا بصمة دخول — صحّحها أولاً إن أردت.` : ''}
            <br><br><b>لا يمكن التعديل ولا الحذف بعد الاعتماد.</b>`,
     phrase: 'اعتماد',
     confirmLabel: 'اعتماد وتجميد',

@@ -169,9 +169,9 @@ export async function render(view, token) {
         sub: 'في اليوم المتأخّر وحده' }),
       statCard({ label: 'أيام غياب', value: t.absent, ico: 'alert',
         tone: t.absent ? 'bad' : 'good', sub: t.absent ? 'بلا إجازة معتمَدة' : 'لا غياب' }),
-      statCard({ label: 'بصمات خروج ناقصة', value: t.missing, ico: 'gap',
-        tone: t.missing ? 'warn' : 'good',
-        sub: t.missing ? 'تحتاج تصحيحاً' : 'لا نواقص' })
+      statCard({ label: 'بصمات ناقصة', value: t.missing + t.missingIn, ico: 'gap',
+        tone: t.missing + t.missingIn ? 'warn' : 'good',
+        sub: t.missing + t.missingIn ? `${t.missingIn} دخول · ${t.missing} خروج` : 'لا نواقص' })
     );
     kpi.appendChild(g);
     if (tr) kpi.appendChild(el('p', 'help',
@@ -192,7 +192,7 @@ export async function render(view, token) {
         <thead><tr>
           <th>الموظف</th><th class="num">أيام</th><th class="num">حاضر</th>
           <th class="num">متأخر</th><th class="num">غائب</th><th class="num">إجازة</th>
-          <th class="num">خروج ناقص</th><th class="num">مجموع التأخير</th>
+          <th class="num">دخول ناقص</th><th class="num">خروج ناقص</th><th class="num">مجموع التأخير</th>
           <th class="num">ساعات</th><th class="num">نسبة الحضور</th><th class="num">الالتزام بالوقت</th>
         </tr></thead>
         <tbody></tbody>
@@ -208,6 +208,7 @@ export async function render(view, token) {
         <td class="num ${e.late ? 'text-amber' : ''}">${e.late || '—'}</td>
         <td class="num ${e.absent ? 'text-red' : ''}">${e.absent || '—'}</td>
         <td class="num">${e.leave || '—'}</td>
+        <td class="num ${e.missingIn ? 'text-amber' : ''}">${e.missingIn || '—'}</td>
         <td class="num ${e.missing ? 'text-amber' : ''}">${e.missing || '—'}</td>
         <td class="num">${e.lateMin ? esc(hhmm(e.lateMin)) : '—'}</td>
         <td class="num">${decimalHoursHHMM(e.secs / 3600)}</td>

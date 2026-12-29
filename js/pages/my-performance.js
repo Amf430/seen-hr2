@@ -95,7 +95,7 @@ export async function render(view, token) {
     const cnt = (k) => rows.filter((r) => r.cls === k).length;
     const pres = cnt('present'), late = cnt('late'), abs = cnt('absent'),
           miss = cnt('missing'), missIn = cnt('missingIn'), lv = cnt('leave');
-    const total = rows.length;
+    const total = rows.filter((r) => !r.pending).length;
     const metrics = attendanceMetrics(rows);
     const distribution = attendanceDistribution(rows).counts;
     const lateMin = rows.reduce((a, r) => a + (r.lateMin || 0), 0);

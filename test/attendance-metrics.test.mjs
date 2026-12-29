@@ -1,5 +1,6 @@
 import { attendanceDistribution, attendanceMetrics,
-         dayBounds, noValidCheckIn } from '../js/lib/attendance-metrics.js';
+         dayBounds, noValidCheckIn, readDay } from '../js/lib/attendance-metrics.js';
+import { checkInWindow } from '../js/lib/shifts.js';
 import { attendanceDerivedSourcesReady,
          attendanceExportAvailable } from '../js/lib/attendance-export-state.js';
 
@@ -72,6 +73,51 @@ eq('noValidIn: آخر بصمة هي الخروج', [null, '18:01'], [b.firstIn, 
 b = dayBounds([{ in: at('18:00'), out: null }]);
 eq('بلا noValidIn يبقى السلوك القديم حرفياً (دخول بلا خروج)', ['18:00', null],
    [hm5(b.firstIn), b.lastOut]);
+
+console.log('\n\x1b[1m═══ قراءة اليوم: البصمة الوحيدة (قرار ٢٠٢٦-١٢-٢٩) ═══\x1b[0m');
+
+/* وردية الشركة الفعلية: ٠٩–١٨ وقفل التسجيل المحفوظ ٢٠:٠٠. القفل كان يوقف
+   قاعدة «البصمة الوحيدة خروج» إلى الثامنة مساءً. */
+const gate = checkInWindow(at('00:00'), { type: 'morning', start: '09:00', end: '18:00', checkInCutoff: '20:00' });
+const evening = checkInWindow(at('00:00'), { type: 'evening', start: '14:00', end: '22:00', checkInCutoff: '23:00' });
+const night = at('23:30');
+const read = (sessions, over = {}) => {
+  const r = readDay(sessions, { gate, now: night, ...over });
+  return [hm5(r.firstIn), hm5(r.lastOut)];
+};
+const lone = (hm) => [{ in: at(hm), out: null }];
+
+eq('القفل الصريح يمدّ التسجيل ولا يمدّ حدّ السياسة', ['20:00', '13:00', '18:00'],
+   [hm5(gate.closesAt), hm5(gate.policyClosesAt), hm5(gate.shiftEnd)]);
+eq('بصمة وحيدة ١٨:٠٥ والقفل ٢٠:٠٠ = خروج بلا دخول', [null, '18:05'], read(lone('18:05')));
+eq('بصمة وحيدة ١٧:٤٣ قبل نهاية الوردية = خروج بلا دخول', [null, '17:43'], read(lone('17:43')));
+eq('بصمة وحيدة ٠٩:٠٥ تبقى دخولاً بلا خروج', ['09:05', null], read(lone('09:05')));
+eq('بصمة وحيدة في حدّ السياسة نفسه تبقى دخولاً', ['13:00', null], read(lone('13:00')));
+eq('الوردية المسائية: بصمة وحيدة ١٤:١٠ دخول', ['14:10', null], read(lone('14:10'), { gate: evening }));
+eq('والوردية المسائية: بصمة وحيدة ٢١:٥٥ خروج', [null, '21:55'], read(lone('21:55'), { gate: evening }));
+eq('أثناء الوردية لا نحكم: بصمة ١٤:٣٠ والساعة ١٥:٠٠ دخول', ['14:30', null],
+   read(lone('14:30'), { now: at('15:00') }));
+eq('بصمة مكرّرة ١٧:٥٠ و١٧:٥٢ = بصمة واحدة، خروج', [null, '17:52'],
+   read([{ in: at('17:50'), out: at('17:52') }]));
+eq('بصمة مكرّرة ٠٩:٠٠ و٠٩:٠٢ = دخول بلا خروج لا دوام دقيقتين', ['09:00', null],
+   read([{ in: at('09:00'), out: at('09:02') }]));
+eq('مدة البصمة المكرّرة صفر', 0,
+   readDay([{ in: at('09:00'), out: at('09:02') }], { gate, now: night }).spanSecs);
+eq('١١ دقيقة ليست تكراراً', ['09:00', '09:11'], read([{ in: at('09:00'), out: at('09:11') }]));
+eq('دخول ١٨:١٨ وخروج ٢٢:٢٧ يبقى يوماً بدخوله', ['18:18', '22:27'],
+   read([{ in: at('18:18'), out: at('22:27') }]));
+eq('يوم عادي لا يتأثر', ['09:00', '18:00'], read([{ in: at('09:00'), out: at('18:00') }]));
+eq('خروج جوال معلّم بلا دخول', [null, '20:29'],
+   read([{ in: null, out: at('20:29') }], { missedCheckIn: true }));
+eq('دخول صحّحه الأدمن لا يُقرأ خروجاً', ['14:30', null],
+   read([{ in: at('14:30'), out: null, inAdjusted: true }]));
+eq('بعد القفل ببصمتين: السجلات تقرؤه بلا دخول', [null, '23:00'],
+   read([{ in: at('20:30'), out: at('23:00') }]));
+eq('والمسير بلا خصم معتمد يبقيه دخولاً متأخراً', ['20:30', '23:00'],
+   read([{ in: at('20:30'), out: at('23:00') }], { strictWindow: false }));
+eq('يوم بلا وردية لا يُعاد تفسيره', ['18:05', null], read(lone('18:05'), { gate: null }));
+eq('يوم بلا بصمات', [null, null, false],
+   [...read([]), readDay([], { gate, now: night }).hasAttendanceEvidence]);
 
 console.log('\n\x1b[1m═══ توزيع حالات الدورة ═══\x1b[0m');
 

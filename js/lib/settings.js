@@ -5,6 +5,7 @@
 import { db, doc, getDoc, setDoc, runTransaction } from './firebase.js';
 import { getSettings, setSettings, getMe } from './state.js';
 import { uid } from './dom.js';
+import { LATE_GRACE_MIN } from './shifts.js';
 
 const REF = () => doc(db, 'settings', 'config');
 
@@ -24,7 +25,7 @@ const DEFAULTS = {
   departments: [],
   dateExceptions: [],
   branches: [],
-  payroll: { hoursPerDay: 8, daysPerMonth: 30, graceMinutes: 0, attendanceSource: 'both' },
+  payroll: { hoursPerDay: 8, daysPerMonth: 30, graceMinutes: LATE_GRACE_MIN, attendanceSource: 'both' },
   company: { lat: null, lng: null, radius: 500 },
   shifts: {},
   /* ⚠️ فارغة عمداً: shiftPlansOf() في shifts.js تُركّب خطة واحدة في الذاكرة
@@ -118,7 +119,7 @@ export async function seedSettings() {
     departments: [],
     dateExceptions: [],
     branches: [],
-    payroll: { hoursPerDay: 8, daysPerMonth: 30, graceMinutes: 0, attendanceSource: 'both' },
+    payroll: { hoursPerDay: 8, daysPerMonth: 30, graceMinutes: LATE_GRACE_MIN, attendanceSource: 'both' },
     company: { lat: null, lng: null, radius: 500 },
     shifts: {
       0: { type: 'morning', start: '08:00', end: '16:00' }, /* الأحد */

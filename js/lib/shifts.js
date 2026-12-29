@@ -21,8 +21,17 @@ import { rotationPlanIdOn, isSwappedOn } from './rotation.js';
 export const MISSING_OUT_AFTER_MIN = 120;
 /* سماح لتسجيل الحضور بعد نهاية الوردية */
 export const GRACE_AFTER_END_MIN = 120;
-/* دقائق السماح قبل احتساب التأخير في التقرير اليومي */
+/* دقائق السماح قبل احتساب التأخير، ما لم يحفظ الأدمن رقماً غيرها */
 export const LATE_GRACE_MIN = 15;
+
+/* سماح التأخير — رقم واحد للسجلات والمسير.
+   ⚠️ كان ثابتاً هنا ورقماً ثانياً في إعدادات الرواتب، فلو غيّر الأدمن أحدهما
+   صار الموظف «حاضراً» في السجل ويُخصم عليه تأخير في المسير. المحفوظ في
+   الإعدادات هو الأصل، والثابت لمن لم يحفظ شيئاً. */
+export function lateGraceMin() {
+  const saved = getSettings().payroll?.graceMinutes;
+  return Number.isFinite(saved) && saved >= 0 ? saved : LATE_GRACE_MIN;
+}
 
 /* ═══ تعويض التأخير — داخلي للأدمن ═══
 
@@ -271,7 +280,12 @@ export const CHECK_IN_EARLY_MIN = 60;
    بصمت. */
 export const CHECK_IN_LATE_MIN = 240;
 
-/* → { opensAt, closesAt } | null   (null = يوم راحة، فلا نافذة ولا قفل) */
+/* → { opensAt, closesAt, policyClosesAt, shiftEnd } | null
+   (null = يوم راحة، فلا نافذة ولا قفل)
+
+   `policyClosesAt` هو حدّ السياسة (بداية الوردية + أربع ساعات) بلا القفل
+   الصريح: القفل يقول متى يُسمح بالتسجيل، ولا يقول إن بصمة متأخرة وحيدة دخول.
+   انظر readDay في attendance-metrics.js. */
 export function checkInWindow(baseDate, shift) {
   const win = shiftWindowFor(baseDate, shift);
   if (!win) return null;
@@ -280,14 +294,15 @@ export function checkInWindow(baseDate, shift) {
   /* ⚠️ الأقرب من الاثنين: بداية الوردية + أربع ساعات، أو نهايتها. وردية
      مدّتها ثلاث ساعات لا تُفتح نافذة حضورها بعد انتهائها بساعة. */
   const byPolicy = new Date(win.start.getTime() + CHECK_IN_LATE_MIN * 60000);
-  let closesAt = byPolicy < win.end ? byPolicy : win.end;
+  const policyClosesAt = byPolicy < win.end ? byPolicy : win.end;
+  let closesAt = policyClosesAt;
   if (shift && shift.checkInCutoff) {
     const c = hmToDate(baseDate, shift.checkInCutoff);
     /* ⚠️ قفل صريح قبل بداية الوردية يخصّ اليوم التالي لا الماضي — وردية
        ٢٢:٠٠–٠٦:٠٠ بقفل ٠٢:٠٠ تعني الثانية فجراً بعد بدايتها، لا قبلها بعشرين ساعة. */
     if (c) closesAt = c <= win.start ? new Date(c.getTime() + 86400000) : c;
   }
-  return { opensAt, closesAt };
+  return { opensAt, closesAt, policyClosesAt, shiftEnd: win.end };
 }
 
 /* → { ok, reason, closesAt, opensAt }

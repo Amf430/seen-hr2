@@ -78,8 +78,11 @@ export function todayAttendance(users, todayRecs, requests) {
   }
 
   const dayStart = new Date(dateStr + 'T00:00:00');
+  /* ⚠️ البطاقة هنا «لم يسجّلوا» لا «غائبون»: السؤال من بقي حتى هذه اللحظة، فمن
+     ورديته لم تنتهِ يدخل العدّ. الحكم بالغياب نفسه يبقى لنهاية الوردية. */
   const metrics = attendanceMetrics(buildDailyStatus(
-    { start: dayStart, end: new Date(), key: dateStr }, staff, requests, todayRecs));
+    { start: dayStart, end: new Date(), key: dateStr }, staff, requests, todayRecs)
+    .map((r) => (r.pending ? { ...r, cls: 'absent' } : r)));
   const expected = metrics.eligibleDays;
   const checkedIn = metrics.attendanceDays;
   const absent = expected - checkedIn;
@@ -214,7 +217,9 @@ export function actionItems({ workforceStats, contractStats, payroll, requests, 
     out.push({ kind: 'danger', icon: 'money', text: `${workforceStats.noSalary} موظف بلا راتب محدّد`, page: 'employees' });
   if (payroll && payroll.missingOut)
     out.push({ kind: 'violet', icon: 'gap', text: `${payroll.missingOut} يوم بلا بصمة انصراف`, page: 'attendance' });
+  if (payroll && payroll.missingIn)
+    out.push({ kind: 'violet', icon: 'gap', text: `${payroll.missingIn} يوم بلا بصمة دخول`, page: 'attendance' });
   if (attendance && attendance.absent)
-    out.push({ kind: 'warn', icon: 'alert', text: `${attendance.absent} غائب اليوم`, page: 'attendance' });
+    out.push({ kind: 'warn', icon: 'alert', text: `${attendance.absent} لم يسجّلوا اليوم`, page: 'attendance' });
   return out;
 }
