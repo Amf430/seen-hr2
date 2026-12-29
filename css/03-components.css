@@ -896,7 +896,7 @@ tr.is-clickable:hover{background:var(--row-hover)}
 /* ── نافذة التقاط صورة الموقع ──
    مساحة ثابتة الحدّ الأدنى: بدونها تقفز أزرار النافذة تحت الإصبع لحظة ظهور
    المعاينة، فيضغط الموظف «إلغاء» وهو يقصد «أرسِل». */
-.shot{display:flex;align-items:center;justify-content:center;min-block-size:150px;
+.shot{display:flex;flex-direction:column;gap:var(--sp-2);align-items:center;justify-content:center;min-block-size:150px;
   margin-block-start:var(--sp-3);padding:var(--sp-2);border:1px dashed var(--line-strong);
   border-radius:var(--r-md);background:var(--paper-2)}
 .shot__msg{font-size:var(--fs-sm);color:var(--muted-strong);text-align:center;margin:0}

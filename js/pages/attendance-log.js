@@ -381,7 +381,10 @@ async function bridgeStatusCard(host, alertHost) {
   const mins = last ? Math.round((Date.now() - last.getTime()) / 60000) : 9999;
   const alive = mins < 15;
   const unk = d.unknownIds || [];
+  /* الحقلان من جسر محدَّث — وغيابهما جسرٌ قديم على جهاز المكتب */
+  const waiting = d.waitingCount || 0, future = d.futurePunches || [];
   if (!alive || !d.deviceOk) warnBridgeDown(alertHost, last);
+  if (future.length) warnDeviceClock(alertHost, future);
 
   c.innerHTML = `<h3>حالة جسر البصمة</h3>
     <div class="detail-list">
@@ -396,7 +399,17 @@ async function bridgeStatusCard(host, alertHost) {
     ${unk.length ? `<div class="callout callout--warn mt-3">
       <b class="callout__title">أرقام بصمة غير مرتبطة بأي موظف</b>
       <div class="help"><b>${unk.map(esc).join('، ')}</b><br>
-      افتح «ملفات الموظفين» واكتب الرقم في حقل «الرقم الوظيفي» للموظف الصحيح.</div></div>` : ''}`;
+      افتح «ملفات الموظفين» واكتب الرقم في حقل «الرقم الوظيفي» للموظف الصحيح.${
+        waiting ? `<br>البصمات المحفوظة: <b class="num">${waiting}</b>، وتُحسب خلال ربع ساعة من إضافة الرقم.` : ''}</div></div>` : ''}`;
+}
+
+/* ⚠️ فوق الجدول لا في بطاقة الجسر: أصحاب هذه البصمات يظهرون غائبين. و`seen`
+   وقت وصولها للجسر — يقرأ الجهاز كل دقيقة، فهو أقرب ما نعرفه لوقتها الصحيح. */
+function warnDeviceClock(host, list) {
+  const lines = list.map((f) =>
+    `رقم ${f.empId}: وصلت ${fmtDT(f.seen.toDate())}، والجهاز كتبها ${fmtDT(f.at.toDate())}`);
+  host.appendChild(callout('warn', 'ساعة جهاز البصمة متقدّمة',
+    `صحّح التاريخ والوقت من إعدادات الجهاز. هذه البصمات ما انحسبت، فأضِفها بتصحيح يدوي — ${lines.join(' · ')}`));
 }
 
 function warnBridgeDown(host, last) {

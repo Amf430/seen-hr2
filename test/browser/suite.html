@@ -1468,27 +1468,66 @@ const act = (m, a) => m.querySelector(`[data-act="${a}"]`);
   eq('والإلغاء يُرجع null فلا تُكتب بصمة', null, await pr);
   delete navigator.mediaDevices;
 }
-{
-  /* كاميرا مزيّفة: بثّ من canvas يتحرّك — يمرّ بالمسار الحقيقي كاملاً */
+/* كاميرا مزيّفة: بثّ من canvas يتحرّك — يمرّ بالمسار الحقيقي كاملاً.
+   geo: قراءات الموقع بالترتيب، null = رفض. وtook: متى طُلب الموقع. */
+async function shoot(geo, steps) {
   const src = imgCanvas(800, 600);
   const tick = setInterval(() => src.getContext('2d').fillRect(Math.random()*700, 10, 20, 20), 50);
   const stream = src.captureStream(15);
-  const track = stream.getVideoTracks()[0];
+  let asked = 0;
+  const reads = [];
   Object.defineProperty(navigator, 'mediaDevices', {
-    value: { getUserMedia: async () => stream }, configurable: true
-  });
+    value: { getUserMedia: async () => stream }, configurable: true });
+  Object.defineProperty(navigator, 'geolocation', { configurable: true, value: {
+    getCurrentPosition: (ok, no) => { const g = geo[asked++];
+      reads.push(() => (g ? ok({ coords: { latitude: g[0], longitude: g[1], accuracy: 5 } }) : no({ code: 1 }))); } } });
   const pr = capturePhoto();
   const m = document.querySelector('.modal');
-  eq('نافذة الكاميرا الحيّة بلا حقل ملف إطلاقاً', null, m.querySelector('input'));
   act(m, 'open').click();
   const ready = await waitFor(() => !act(m, 'snap').hidden && m.querySelector('video').videoWidth > 0);
-  if (ready) { act(m, 'snap').click(); act(m, 'use').click(); }
-  else act(m, 'cancel').click();
+  const info = ready ? await steps({ m, reads, asked: () => asked,
+    settle: () => new Promise((r) => setTimeout(r, 0)) }) : act(m, 'cancel').click();
   const shot = await pr;
   clearInterval(tick);
-  delete navigator.mediaDevices;
-  eq('اللقطة من البثّ الحيّ تخرج JPEG', true, typeof shot === 'string' && shot.startsWith('data:image/jpeg'));
-  eq('والكاميرا تُطفأ بعد الإرسال', 'ended', track.readyState);
+  delete navigator.mediaDevices; delete navigator.geolocation;
+  return { shot, info, camera: stream.getVideoTracks()[0].readyState };
+}
+{
+  const r = await shoot([[21.5, 39.1]], async ({ m, reads, asked, settle }) => {
+    const o = { file: m.querySelector('input'), before: asked() };
+    act(m, 'snap').click();
+    o.after = asked(); o.useWhileReading = !act(m, 'use').hidden;
+    reads[0](); await settle();
+    o.useThen = !act(m, 'use').hidden;
+    act(m, 'use').click();
+    return o;
+  });
+  eq('نافذة الكاميرا الحيّة بلا حقل ملف إطلاقاً', null, r.info.file);
+  eq('⚠️ الموقع يُطلب لحظة الالتقاط لا قبلها', [0, 1], [r.info.before, r.info.after]);
+  eq('ولا تُرسل الصورة قبل أن يُقرأ', [false, true], [r.info.useWhileReading, r.info.useThen]);
+  eq('اللقطة من البثّ الحيّ تخرج JPEG', true, r.shot.photo.startsWith('data:image/jpeg'));
+  eq('ومعها موقعها', [21.5, 39.1], [r.shot.pos.lat, r.shot.pos.lng]);
+  eq('والكاميرا تُطفأ بعد الإرسال', 'ended', r.camera);
+}
+{
+  /* التقط، ثم أعاد قبل أن يصل الموقع الأول، ثم وصل متأخراً */
+  const r = await shoot([[21.5, 39.1], [21.6, 39.2]], async ({ m, reads, settle }) => {
+    act(m, 'snap').click(); act(m, 'retake').click();
+    act(m, 'snap').click();
+    reads[1](); await settle(); reads[0](); await settle();
+    act(m, 'use').click();
+  });
+  eq('⚠️ إعادة الالتقاط: الموقع للصورة المُرسلة لا للمتروكة', [21.6, 39.2], [r.shot.pos.lat, r.shot.pos.lng]);
+}
+{
+  const r = await shoot([null], async ({ m, reads, settle }) => {
+    act(m, 'snap').click(); reads[0](); await settle();
+    const msg = m.querySelector('.shot__msg').textContent;
+    act(m, 'use').click();
+    return msg;
+  });
+  eq('تعذّر الموقع: يُقال له كيف يصلحه', true, /أعد الالتقاط/.test(r.info));
+  eq('ولا يمنعه — والموقع فارغ لا قديم', [null, true], [r.shot.pos, r.shot.photo.startsWith('data:image/jpeg')]);
 }
 
 /* ══════════════════ دورة الفريقين وتبديل اليوم (٢٠٢٦-١٢-٠٣) ══════════════════

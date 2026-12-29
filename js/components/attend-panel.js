@@ -404,14 +404,27 @@ async function doAttendance(kind, ref, btn, bioNote, rule, setBusy, missedIn = f
         : 'انتهى وقت تسجيل الحضور لورديتك');
   }
 
-  /* ② الموقع — فشله قاتل للموظف داخل الفرع فقط */
-  btn.textContent = 'تحديد الموقع…';
-  let pos = null;
-  try { pos = await getPosition(); }
-  catch (e) {
-    if (rule.mode !== 'remote')
-      return fail(e.code === 1 ? 'رفضت إذن الموقع — لا يمكن التسجيل' : 'تعذّر تحديد موقعك');
-    pos = null;   /* عن بُعد: الموقع للتوثيق فقط */
+  /* ② الموقع، ومعه صورة إثباته لمن هو «من أي مكان»
+
+     ⚠️ لـ«من أي مكان» الموقع والصورة لقطة واحدة تأخذها capturePhoto: القاعدة
+     (remotePhotoOk) ترفض بصمة بلا صورة في الدفعة نفسها، أو موقعُها غير موقع
+     صورتها. فلا تقرأ الموقع هنا قبلها، ولا تُضيّق هذا الشرط.
+
+     ⚠️ وتُلتقط قبل الحفظ لا بعده: صورة تفشل بعد كتابة الجلسة تترك سجلاً بلا
+     دليل، ولا وسيلة لإجبار الموظف على إعادتها.
+
+     ومن يسجّل داخل الفرع لا يُطلب منه إلا الموقع، وفشلُه يمنع. */
+  let pos = null, photo = null;
+  if (rule.mode === 'remote') {
+    btn.textContent = 'التقاط صورة الموقع…';
+    const shot = await capturePhoto();
+    if (!shot)
+      return fail('التسجيل من خارج نطاق الفرع يحتاج صورة حيّة لمكانك — افتح الكاميرا والتقطها');
+    ({ photo, pos } = shot);
+  } else {
+    btn.textContent = 'تحديد الموقع…';
+    try { pos = await getPosition(); }
+    catch (e) { return fail(e.code === 1 ? 'رفضت إذن الموقع — لا يمكن التسجيل' : 'تعذّر تحديد موقعك'); }
   }
 
   /* ③ الفرع والمسافة */
@@ -430,29 +443,6 @@ async function doAttendance(kind, ref, btn, bioNote, rule, setBusy, missedIn = f
     if (!near.inside)
       return fail(`أنت خارج نطاق ${near.b.name} (${fmtDist(near.dist)}، والمسموح ${near.rad} م). اقترب من الفرع.`);
     branchId = near.b.id; branchName = near.b.name;
-  }
-
-  /* ═══ ③ب صورة إثبات الموقع ═══
-
-     مطلوبة فقط ممن يسجّل من خارج نطاق المبنى: وضع «من أي مكان»، أو من كان
-     داخل الوضع الميداني لكنه فعلياً خارج حدود أي فرع.
-     من يسجّل داخل الفرع لا يُطلب منه شيء — لا يُثقَل الطريق الطبيعي بخطوة.
-
-     ⚠️ تُلتقط قبل الحفظ لا بعده: صورة تفشل بعد كتابة الجلسة تترك سجلاً بلا
-     دليل، ولا وسيلة لإجبار الموظف على إعادتها.
-
-     ⚠️ لمن هو «من أي مكان» الصورة شرطٌ على السيرفر لا هنا فقط (remotePhotoOk
-     في firestore.rules): بصمة بلا صورة في الدفعة نفسها تُرفض. فلا تجعل
-     needsPhoto أضيق من rule.mode === 'remote' — وإلا رفض السيرفر كل بصمة. */
-  const needsPhoto = rule.mode === 'remote' || !(near && near.inside);
-  let photo = null;
-  if (needsPhoto) {
-    btn.textContent = 'التقاط صورة الموقع…';
-    /* capturePhoto تفتح نافذتها وتتولّى أخطاء الضغط بنفسها — تُرجع الصورة أو
-       null لو أغلق الموظف النافذة، ولا ترمي. */
-    photo = await capturePhoto();
-    if (!photo)
-      return fail('التسجيل من خارج نطاق الفرع يحتاج صورة حيّة لمكانك — افتح الكاميرا والتقطها');
   }
 
   /* ④ البصمة — عجزُ الجهاز لا يمنع، وإلغاءُ الموظف يمنع.

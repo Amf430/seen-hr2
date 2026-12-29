@@ -26,6 +26,7 @@ import { db, doc, collection, getDocs, query, where, deleteDoc, serverTimestamp 
 import { getMe } from './state.js';
 import { ymdKsa } from './dates.js';
 import { openModal, el, toast } from './dom.js';
+import { getPosition } from './geo.js';
 
 export const PHOTO_MAX_W    = 640;
 export const PHOTO_QUALITY  = 0.5;
@@ -57,7 +58,15 @@ export const PHOTO_MAX_CHARS = 240000;
    مرّت قراءة Firestore وقفلة GPS، فالتفعيل منتهٍ. لمسة طازجة هنا تجعل
    الإذن والتشغيل في لحظة واحدة يضمنها المتصفح. ولأن للنافذة زرّ إلغاء
    ظاهراً، لا يُستنتج الإلغاء من شيء — وكل طرق الإغلاق تحسم الوعد مرة واحدة
-   وتطفئ الكاميرا. */
+   وتطفئ الكاميرا.
+
+   ⚠️ والموقع يُقرأ هنا لحظة الالتقاط، لا قبل فتح النافذة (٢٠٢٦-١٢-٢٩). كان
+   يُقرأ أولاً ثم تُفتح الكاميرا، فمن ضغط «تسجيل» في الطريق وصوّر عند وصوله
+   سُجّل موقعه على بُعد كيلومتر وصورته عند الباب. والقاعدة تشترط الآن أن
+   يتطابق موقع البصمة وموقع الصورة.
+
+   تُرجع { photo, pos } — أو null لو أغلق الموظف النافذة. و`pos` فارغ حين
+   يتعذّر الموقع: لا يمنع، فالموقع لمن هو «من أي مكان» توثيق (قرار سابق). */
 export function capturePhoto() {
   return new Promise((resolve) => {
     let settled = false;
@@ -99,7 +108,7 @@ export function capturePhoto() {
     video.muted = true;
     video.playsInline = true;
     video.setAttribute('playsinline', '');   /* سفاري الأقدم يقرأ السمة لا الخاصية */
-    let shot = null;
+    let shot = null, pos = null, take = 0;
 
     const live = () => { body.innerHTML = ''; body.appendChild(video); show('snap'); };
 
@@ -128,7 +137,7 @@ export function capturePhoto() {
       }
     };
 
-    btn('snap').onclick = () => {
+    btn('snap').onclick = async () => {
       try {
         shot = encodeJpeg(video, video.videoWidth, video.videoHeight);
       } catch (e) {
@@ -143,12 +152,22 @@ export function capturePhoto() {
       const img = el('img', 'shot__img');
       img.src = shot;
       img.alt = 'صورة الموقع';
-      body.appendChild(img);
+      const place = el('p', 'shot__msg', 'نقرأ موقعك…');
+      body.append(img, place);
+      show('retake');
+      const mine = ++take;
+      const at = await getPosition().catch((e) => { console.error('geo', e); return null; });
+      /* أعاد الالتقاط أو أغلق أثناء القراءة — هذا الموقع يخصّ صورة تُركت */
+      if (settled || take !== mine) return;
+      pos = at;
+      place.textContent = pos ? 'الموقع مُسجَّل مع الصورة.'
+        : 'تعذّر تحديد موقعك. فعّل الموقع ثم اضغط «أعد الالتقاط»، أو أرسِل الصورة بلا موقع.';
+      if (!pos) place.classList.add('text-red');
       show('retake', 'use');
     };
 
-    btn('retake').onclick = () => { shot = null; live(); };
-    btn('use').onclick = () => { if (shot) { settle(shot); close(); } };
+    btn('retake').onclick = () => { shot = null; take++; live(); };
+    btn('use').onclick = () => { if (shot) { settle({ photo: shot, pos }); close(); } };
   });
 }
 

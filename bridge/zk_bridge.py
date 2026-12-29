@@ -13,7 +13,7 @@
    python zk_bridge.py            التشغيل العادي (حلقة مستمرة)
    python zk_bridge.py --debug    اختبار: يطبع البصمات الخام بلا رفع  ← ابدأ بهذا
    python zk_bridge.py --once     دورة واحدة فقط ثم يخرج
-   python zk_bridge.py --reset    يصفّر ملف الحالة (يعيد قراءة كل السجل)
+   python zk_bridge.py --reset    يصفّر المؤشّر (يعيد قراءة كل السجل)
    python zk_bridge.py --days 7   يرفع بصمات آخر 7 أيام فقط (مع --reset)
 ════════════════════════════════════════════════════════════════════════
 """
@@ -100,6 +100,16 @@ CACHE_SECONDS = 900              # كل كم ثانية يُحدّث الموظ�
 # البصمات المتكررة داخل هذه الفترة تُعتبر تكراراً وتُتجاهل.
 MIN_GAP_SECONDS = 120
 
+# بصمة رقمٍ لم يُضَف لموظف بعد تُحفظ وتُرفع حين يُضاف — ضمن هذه المهلة فقط.
+# ⚠️ لماذا مهلة: الرقم قد يُعطى لموظف جديد بعد أن ترك صاحبه الشركة، وبلا حدّ
+# تُنسب بصمات السابق للجديد. ٤٥ يوماً = دورة رواتب كاملة وزيادة.
+WAITING_DAYS = 45
+
+# بصمة وقتها بعد وقت الخادم بأكثر من هذا = ساعة الجهاز متقدّمة (نفس حدّ --debug).
+FUTURE_TOLERANCE_MIN = 10
+# كم يوماً يبقى التنبيه عنها ظاهراً للأدمن
+FUTURE_ALERT_DAYS = 7
+
 SERVICE_ACCOUNT_FILE = "serviceAccountKey.json"
 STATE_FILE           = "zk_state.json"
 
@@ -139,6 +149,17 @@ def load_state():
         except Exception:
             log("⚠️ ملف الحالة تالف — سيُعاد إنشاؤه.")
     return {"last_ts": None}
+
+
+def reset_pointer():
+    """يعيد قراءة سجل الجهاز من أوله.
+
+    ⚠️ المؤشّر وحده لا الملف كله: قائمة «future» لو انمسحت، تُقرأ البصمة ذات
+    التاريخ الخاطئ من جديد وتُحسب حضوراً إن كان تاريخها قد حلّ.
+    """
+    state = load_state()
+    state["last_ts"] = None
+    save_state(state)
 
 
 def save_state(state):
@@ -221,7 +242,7 @@ def read_device():
 # ════════════════════════════════════════════════════════════════════
 #  كاش الموظفين والإعدادات (توفير القراءات)
 # ════════════════════════════════════════════════════════════════════
-_cache = {"users": None, "settings": None, "at": 0.0}
+_cache = {"users": None, "settings": None, "server_at": None, "at": 0.0}
 
 
 def build_user_map(db):
@@ -245,18 +266,26 @@ def build_user_map(db):
     return umap
 
 
-def get_settings(db):
-    doc = db.collection("settings").document("config").get()
-    return (doc.to_dict() or {}) if doc.exists else {}
-
-
 def get_cached(db, force=False):
-    if force or _cache["users"] is None or (time.time() - _cache["at"]) > CACHE_SECONDS:
+    if force or _cache["users"] is None or (time.monotonic() - _cache["at"]) > CACHE_SECONDS:
         _cache["users"] = build_user_map(db)
-        _cache["settings"] = get_settings(db)
-        _cache["at"] = time.time()
+        doc = db.collection("settings").document("config").get()
+        _cache["settings"] = (doc.to_dict() or {}) if doc.exists else {}
+        _cache["server_at"] = aware(doc.read_time) or datetime.datetime.now(TZ)
+        _cache["at"] = time.monotonic()
         log(f"↻ تحديث البيانات: {len(_cache['users'])} موظف لهم رقم وظيفي.")
     return _cache["users"], _cache["settings"]
+
+
+def server_now():
+    """الوقت من خادم Firestore لا من ساعة هذا الكمبيوتر.
+
+    ⚠️ البصمة المتقدّمة تُتجاهل نهائياً، فلو تأخّرت ساعة الكمبيوتر (بطارية
+    اللوحة، أو منطقة زمنية خاطئة) لبدت كل بصمة صحيحة «في المستقبل» وضاعت.
+    يُؤخذ مع تحديث الكاش — بلا قراءة إضافية — ويُضاف إليه ما مضى بعدّاد لا
+    يتأثّر بتغيير الساعة.
+    """
+    return _cache["server_at"] + datetime.timedelta(seconds=time.monotonic() - _cache["at"])
 
 
 def shift_label(settings, dow):
@@ -361,89 +390,126 @@ def run_once(db, days_limit=None):
 
     if not logs:
         log("⚠️ الاتصال بالجهاز نجح لكن سجل البصمات فارغ تماماً.")
-        write_heartbeat(db, deviceOk=True, error="", newCount=0, readCount=0)
-        return
 
-    logs.sort(key=lambda r: r.timestamp)
-
+    now = server_now()
     state = load_state()
+    parse = datetime.datetime.fromisoformat
+
     last_ts = None
     if state.get("last_ts"):
         try:
-            last_ts = aware(datetime.datetime.fromisoformat(state["last_ts"]))
+            last_ts = aware(parse(state["last_ts"]))
         except Exception:
             last_ts = None
+    limit = now + datetime.timedelta(minutes=FUTURE_TOLERANCE_MIN)
+    if last_ts and last_ts > limit:
+        # نسخة سابقة من الجسر رفعت بصمة متقدّمة فسبق المؤشّر الوقت، وكل بصمة
+        # بعدها تُعدّ قديمة. الإعادة آمنة: المرفوع سابقاً يُعدّ مكرّراً.
+        log(f"⚠️ المؤشّر متقدّم على الوقت ({last_ts:%Y-%m-%d %H:%M}) — إعادة قراءة آخر 3 أيام.")
+        last_ts = now - datetime.timedelta(days=3)
 
     floor_ts = None
     if days_limit:
-        floor_ts = datetime.datetime.now(TZ) - datetime.timedelta(days=days_limit)
+        floor_ts = now - datetime.timedelta(days=days_limit)
 
-    # ── العدّادات: صريحة حتى لا تظهر رسالة "لا بصمات جديدة" مضلّلة ──
-    n_read = len(logs)
-    n_new = n_ok = n_dup = n_unknown = 0
-    unknown_ids = set()
-    ok_upto = last_ts           # لا نُقدّم المؤشّر إلا على ما نجح فعلاً
-    stop = False
+    # {(الرقم، الوقت): قيمة} — القاموس يمنع تكرار البصمة لو أُعيدت قراءتها
+    waiting = {(i, ts): flag for i, ts, flag in state.get("waiting", [])}
+    future = {(i, ts): seen for i, ts, seen in state.get("future", [])}
+    wait_floor = now - datetime.timedelta(days=WAITING_DAYS)
 
+    # ── ما يُعالَج في هذه الدورة: المعلَّق سابقاً ثم الجديد ──
+    # ⚠️ بترتيب الوقت لا بترتيب الوصول: push_punch تُبدّل دخولاً وخروجاً، فبصمة
+    # الصباح المعلَّقة لازم تُرفع قبل بصمة المساء لنفس الموظف.
+    queue = [(aware(parse(ts)), i, flag) for (i, ts), flag in waiting.items()]
     for rec in logs:
         ts = aware(rec.timestamp)
-        if last_ts and ts <= last_ts:
-            continue
-        if floor_ts and ts < floor_ts:
-            ok_upto = ts
-            continue
-        n_new += 1
-
         emp_id = str(rec.user_id).strip()
-        user = users.get(emp_id)
-
-        if not user:
-            n_unknown += 1
-            unknown_ids.add(emp_id)
-            ok_upto = ts                 # مجهول = لا فائدة من إعادة المحاولة
+        key = (emp_id, ts.isoformat())
+        if (last_ts and ts <= last_ts) or (floor_ts and ts < floor_ts):
             continue
-
+        if key in waiting or key in future:
+            continue
+        if ts > limit:
+            future[key] = now.isoformat()
+            log(f"⚠️ بصمة {emp_id} بتاريخ متقدّم {ts:%Y-%m-%d %H:%M} — لن تُحسب. صحّح ساعة جهاز البصمة.")
+            continue
         # pyzk: rec.punch = دخول/خروج ، rec.status = نوع التحقق (بصمة/كارت)
         # الكود القديم كان يقرأ status بالخطأ — وهذا سبب "لا بصمات جديدة"
         punch_flag = getattr(rec, "punch", None)
         if punch_flag is None:
             punch_flag = getattr(rec, "status", 0)
+        queue.append((ts, emp_id, punch_flag))
+    queue.sort(key=lambda q: q[0])
 
-        try:
-            ok, why = push_punch(db, settings, user, ts, punch_flag)
-        except Exception as e:
-            # فشل حقيقي (شبكة/صلاحيات) → نتوقّف ولا نُقدّم المؤشّر،
-            # فتُعاد المحاولة في الدورة القادمة ولا تضيع أي بصمة.
-            log(f"❌ فشل رفع بصمة {emp_id} @ {ts:%Y-%m-%d %H:%M} — {e}")
-            log("   ⏸️ سيُعاد المحاولة في الدورة القادمة (لم تُفقد البصمة).")
-            stop = True
-            break
+    # ── العدّادات: صريحة حتى لا تظهر رسالة "لا بصمات جديدة" مضلّلة ──
+    n_ok = n_dup = 0
+    ok_upto = last_ts           # لا نُقدّم المؤشّر إلا على ما نجح فعلاً
+    # ⚠️ إلا ما استُثني بـ --days: لو بقي المؤشّر فارغاً، رفعت الدورة التالية السجل كله
+    if floor_ts and (last_ts is None or floor_ts > last_ts):
+        ok_upto = floor_ts
+    stop = False
 
-        if ok:
-            n_ok += 1
-            log(f"✔ {user['name']} ({emp_id}) — {why} {ts:%Y-%m-%d %H:%M}")
+    for ts, emp_id, punch_flag in queue:
+        key = (emp_id, ts.isoformat())
+        user = users.get(emp_id)
+
+        if not user:
+            if ts >= wait_floor:
+                waiting[key] = punch_flag
+            else:
+                waiting.pop(key, None)
         else:
-            n_dup += 1
-            log(f"↷ {user['name']} ({emp_id}) — تُجوهلت: {why}")
+            try:
+                ok, why = push_punch(db, settings, user, ts, punch_flag)
+            except Exception as e:
+                # فشل حقيقي (شبكة/صلاحيات) → نتوقّف ولا نُقدّم المؤشّر،
+                # فتُعاد المحاولة في الدورة القادمة ولا تضيع أي بصمة.
+                log(f"❌ فشل رفع بصمة {emp_id} @ {ts:%Y-%m-%d %H:%M} — {e}")
+                log("   ⏸️ سيُعاد المحاولة في الدورة القادمة (لم تُفقد البصمة).")
+                stop = True
+                break
+            waiting.pop(key, None)
+            if ok:
+                n_ok += 1
+                log(f"✔ {user['name']} ({emp_id}) — {why} {ts:%Y-%m-%d %H:%M}")
+            else:
+                n_dup += 1
+                log(f"↷ {user['name']} ({emp_id}) — تُجوهلت: {why}")
 
-        ok_upto = ts
+        # ⚠️ المؤشّر لا يسبق الوقت: بصمة متقدّمة دقائق مقبولة، لكن لو قُدّم إليها
+        # ثم ضُبطت ساعة الجهاز، ضاعت بصمات الدقائق بينهما. إعادتها تُعدّ مكرّرة.
+        # ولا يرجع: المعلَّق أقدم منه.
+        upto = min(ts, now)
+        if ok_upto is None or upto > ok_upto:
+            ok_upto = upto
 
-    if ok_upto and (last_ts is None or ok_upto > last_ts):
-        state["last_ts"] = ok_upto.isoformat()
-        save_state(state)
+    new_state = {
+        "last_ts": ok_upto.isoformat() if ok_upto else None,
+        "waiting": [[i, ts, flag] for (i, ts), flag in waiting.items()],
+        "future": [[i, ts, seen] for (i, ts), seen in future.items()],
+    }
+    if new_state != state:
+        save_state(new_state)
 
     # ── تقرير واضح لا يكذب ──
-    log(f"📊 قُرئ من الجهاز: {n_read} | جديدة: {n_new} | رُفعت: {n_ok}"
-        f" | مكرّرة: {n_dup} | أرقام مجهولة: {n_unknown}"
+    unknown_ids = sorted({i for i, _ in waiting})
+    alert_from = now - datetime.timedelta(days=FUTURE_ALERT_DAYS)
+    recent_future = [
+        {"empId": i, "at": parse(ts), "seen": parse(seen)}
+        for (i, ts), seen in future.items() if parse(seen) >= alert_from
+    ]
+    log(f"📊 قُرئ من الجهاز: {len(logs)} | رُفعت: {n_ok} | مكرّرة: {n_dup}"
+        f" | معلَّقة لأرقام مجهولة: {len(waiting)} | بتاريخ متقدّم: {len(recent_future)}"
         + ("  ⏸️(توقّف مؤقت)" if stop else ""))
     if unknown_ids:
-        log(f"⚠️ أرقام وظيفية غير موجودة في النظام: {sorted(unknown_ids)}")
-        log("   أضِف الرقم الوظيفي لهذا الموظف في «الموظفون» ثم انتظر دورة.")
+        log(f"⚠️ أرقام وظيفية غير موجودة في النظام: {unknown_ids}")
+        log("   بصماتها محفوظة. أضِف الرقم الوظيفي للموظف في «الموظفون» وتُرفع خلال ربع ساعة.")
 
     write_heartbeat(
         db, deviceOk=True, error="",
-        readCount=n_read, newCount=n_ok, dupCount=n_dup,
-        unknownIds=sorted(unknown_ids)[:20],
+        readCount=len(logs), newCount=n_ok, dupCount=n_dup,
+        unknownIds=unknown_ids[:20], waitingCount=len(waiting),
+        futurePunches=recent_future[-20:],
         employeeCount=len(users),
     )
 
@@ -488,7 +554,8 @@ def debug_dump():
     print(f"🕐 وقت هذا الكمبيوتر   : {now:%Y-%m-%d %H:%M:%S}")
     if drift > 10:
         print(f"\n⚠️ ساعة الجهاز متقدّمة ~{int(drift)} دقيقة عن الكمبيوتر.")
-        print("   صحّح التاريخ والوقت في إعدادات جهاز البصمة، ثم نفّذ --reset.")
+        print("   صحّح التاريخ والوقت في إعدادات جهاز البصمة. البصمات المتقدّمة لا تُحسب،")
+        print("   فأضِفها يدوياً من «سجلات الحضور».")
     elif drift < -10:
         print(f"\n⚠️ ساعة الجهاز متأخرة ~{int(-drift)} دقيقة عن الكمبيوتر.")
         print("   صحّح التاريخ والوقت في إعدادات جهاز البصمة.")
@@ -521,7 +588,7 @@ def main():
     ap = argparse.ArgumentParser(description="جسر ZKTeco → Firebase")
     ap.add_argument("--debug", action="store_true", help="طباعة البصمات الخام بلا رفع")
     ap.add_argument("--once",  action="store_true", help="دورة واحدة ثم الخروج")
-    ap.add_argument("--reset", action="store_true", help="تصفير ملف الحالة")
+    ap.add_argument("--reset", action="store_true", help="إعادة قراءة السجل من أوله")
     ap.add_argument("--days",  type=int, default=None, help="مع --reset: ارفع آخر N يوم فقط")
     args = ap.parse_args()
 
@@ -529,9 +596,9 @@ def main():
         debug_dump()
         return
 
-    if args.reset and os.path.exists(STATE_FILE):
-        os.remove(STATE_FILE)
-        log("🧹 تم تصفير ملف الحالة.")
+    if args.reset:
+        reset_pointer()
+        log("🧹 تم تصفير المؤشّر.")
 
     log("🚀 بدء جسر ZKTeco → Firebase")
     log(f"   الجهاز: {ZK_IP}:{ZK_PORT} | كل {POLL_SECONDS} ثانية")
