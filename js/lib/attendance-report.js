@@ -38,7 +38,7 @@ const shiftLabel = (shift) => {
 
 export function attendanceReportRow(day) {
   const presentation = attendancePresentation(day);
-  const sources = attendanceBoundarySources(day?.rec);
+  const sources = attendanceBoundarySources(day?.rec, day);
   const penalty = missingPunchPenaltyState(day?.rec);
   const penaltyLabel = penalty.byField.in > 0 ? 'بصمة دخول مفقودة'
     : penalty.byField.out > 0 ? 'بصمة خروج مفقودة' : '';

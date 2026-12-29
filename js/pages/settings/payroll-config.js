@@ -38,7 +38,7 @@ export function render(view) {
           <option value="mobile">بصمة الجوال</option>
           <option value="both">كلا المصدرين — بلا تكرار اليوم أو الساعات</option>
         </select>
-        <div class="help">الإعداد الحالي: <b>${payrollSourceLabel(cfg)}</b>. الحقل الغائب في البيانات القديمة يعني البصمة الفعلية.</div>
+        <div class="help">الإعداد الحالي: <b>${payrollSourceLabel(cfg)}</b>. لو ما حُفظ اختيار، يُحسب الحضور من الجهاز والجوال معاً.</div>
       </div>
     </div>`;
   c.appendChild(body);

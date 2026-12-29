@@ -159,9 +159,9 @@ export function attendPanel(view) {
      يرى «لم تُسجّل بعد» فيظن أن بصمته ضاعت — وهي موجودة، لكن في المصدر
      الآخر الذي لا تقرأه هذه اللوحة.
 
-     ⚠️ ولا يُغني أحدهما عن الآخر: المسير يُحسب من الجهاز، وصورة الموقع
-     والإحداثيات لا تأتي إلا من الجوال. فنُظهر الحالة الحقيقية («داخل
-     العمل») ونُبقي زرّ التسجيل من الجوال مطلوباً. */
+     ⚠️ وأيّهما بصم به يكفيه (قرار المالك ٢٠٢٦-١٢-٢٩): اليوم أول دخول وآخر
+     خروج من الاثنين. فنُظهر الحالة الحقيقية («داخل العمل») ولا نطالبه
+     بتسجيل ثانٍ من الجوال، ويبقى الزرّ متاحاً لمن أراد. */
   const zkRef = doc(db, 'zkAttendance', me.id + '_' + dateStr);
   let todayDoc = null, zkDoc = null, loaded = false, loadErr = false, busy = false;
 
@@ -169,18 +169,19 @@ export function attendPanel(view) {
   /* دخل من الجهاز ولم يسجّل من الجوال بعد */
   const zkSessions = () => sessionsOf(zkDoc);
   const zkOnly = () => zkSessions().length > 0 && sessionsOf(todayDoc).length === 0;
+  const zkOpen = () => zkOnly() && zkSessions().some((s) => !s.out);
   const zkFirstIn = () => { const ss = zkSessions(); return ss.length ? ss[0].in : null; };
 
   function paintTimer() {
     const ss = sessionsOf(todayDoc);
     if (!ss.length) {
       /* ⚠️ «لم تُسجّل بعد» كذبة على من بصم على الجهاز. نُظهر حالته الحقيقية
-         ونترك التنبيه أدناه يشرح ما ينقصه. */
+         والتنبيه أدناه يقول إن بصمته وصلت. */
       if (zkOnly()) {
         const { secs, open } = workedSecs(zkSessions());
         timerEl.className = 'work-timer ' + (open ? 'live' : 'done');
         timerEl.innerHTML =
-          `<span class="wt-label">داخل العمل — من جهاز البصمة</span>` +
+          `<span class="wt-label">${open ? 'داخل العمل' : 'خارج العمل — مجموع اليوم'}</span>` +
           `<span class="wt-val num">${fmtDur(secs)}</span>`;
         return;
       }
@@ -227,6 +228,8 @@ export function attendPanel(view) {
     gateNote.innerHTML = '';
     if (!loaded || loadErr || isOpen()) return;
     const g = checkInGate();
+    /* من بصم على الجهاز لم يفته شيء — دخوله محفوظ، و«فاتك الوقت» كذبة عليه */
+    if (g.reason === 'missedIn' && zkOnly()) return;
     /* ⚠️ يُقال له ما يفعله الآن، لا ما فاته وحده: «انتهى الوقت» بلا مخرج
        تترك الموظف الذي داوم يومه كاملاً بلا سجلّ ولا حيلة. */
     if (!g.ok && g.reason === 'missedIn') {
@@ -252,27 +255,25 @@ export function attendPanel(view) {
     const first = ss[0], last = ss[ss.length - 1];
     const where = todayDoc && todayDoc.branchName ? esc(todayDoc.branchName) : '—';
     statusBox.innerHTML = `
-      <div class="detail-line"><span class="k">الحالة الآن</span><span class="v ${(open || zkOnly()) ? 'text-green' : 'text-muted'}">${
-        open ? 'داخل العمل'
-             : zkOnly() ? 'داخل العمل — من جهاز البصمة'
-             : (ss.length ? 'خارج العمل' : 'لم تُسجّل بعد')}</span></div>
+      <div class="detail-line"><span class="k">الحالة الآن</span><span class="v ${(open || zkOpen()) ? 'text-green' : 'text-muted'}">${
+        open || zkOpen() ? 'داخل العمل'
+             : (ss.length || zkOnly() ? 'خارج العمل' : 'لم تُسجّل بعد')}</span></div>
       <div class="detail-line"><span class="k">المكان</span><span class="v">${where}</span></div>
       <div class="detail-line"><span class="k">عدد جلسات اليوم</span><span class="v num">${ss.length}</span></div>
       <div class="detail-line"><span class="k">أول حضور</span><span class="v num text-green">${first ? hm(first.in) : '—'}</span></div>
       <div class="detail-line"><span class="k">آخر انصراف</span><span class="v num text-red">${(last && last.out) ? hm(last.out) : '—'}</span></div>`;
   }
 
-  /* ⚠️ تنبيه لا منع: الموظف داخل العمل فعلاً، وبصمته على الجهاز هي ما
-     يُحسب عليه الراتب. ما ينقص هو تسجيل الجوال — وهو مصدر الموقع والصورة.
-     فالرسالة تُخبره بما ينقص ولا تُنكر ما فعل. */
+  /* الموظف يفتح التطبيق بعد أن بصم على الجهاز فيرى زرّ «تسجيل حضور» ويظن أن
+     بصمته ضاعت. الرسالة تقول إنها وصلت وتكفي. */
   function paintZkNote() {
     zkNote.innerHTML = '';
     if (!zkOnly()) return;
     const t = zkFirstIn();
-    zkNote.appendChild(callout('warn',
-      `بصمت على جهاز الحضور${t ? ' الساعة ' + hm(t) : ''}`,
-      'حضورك مسجَّل على الجهاز ويُحسب في راتبك. تبقى خطوة واحدة: سجّل من الجوال أيضاً ' +
-      'ليُوثَّق موقعك — جهاز البصمة لا يسجّل أين كنت.'));
+    zkNote.appendChild(callout('info',
+      `حضورك مسجّل من جهاز البصمة${t ? ' الساعة ' + hm(t) : ''}`,
+      zkOpen() ? 'ما تحتاج تسجّل من الجوال مرة ثانية. وقت خروجك ابصم على الجهاز، أو اضغط الزر هنا ويُحسب خروجاً.'
+        : 'ما تحتاج تسجّل من الجوال مرة ثانية، وخروجك مسجّل كذلك.'));
   }
 
   const paintAll = () => { paintStatus(); paintTimer(); paintBtn(); paintZkNote(); paintGateNote(); };
@@ -303,7 +304,7 @@ export function attendPanel(view) {
       gate: isOpen() ? null : checkInGate()
     }).kind === 'out-missing';
     await doAttendance(isOpen() || missedIn ? 'out' : 'in', ref, actBtn, bioNote, rule,
-      (b) => { busy = b; if (!b) paintAll(); }, missedIn);
+      (b) => { busy = b; if (!b) paintAll(); }, missedIn, zkSessions().length > 0);
   };
 
   /* ── تذكير الانصراف ──
@@ -352,7 +353,7 @@ export function attendPanel(view) {
 }
 
 /* ═══════════════════ تنفيذ التسجيل ═══════════════════ */
-async function doAttendance(kind, ref, btn, bioNote, rule, setBusy, missedIn = false) {
+async function doAttendance(kind, ref, btn, bioNote, rule, setBusy, missedIn = false, hasDeviceIn = false) {
   const me = getMe();
   setBusy(true); btn.disabled = true;
   const fail = (msg) => { toast(msg, 'err'); setBusy(false); };
@@ -553,7 +554,8 @@ async function doAttendance(kind, ref, btn, bioNote, rule, setBusy, missedIn = f
          يحتاج دليله كأي انصراف آخر. */
       if (photo) stagePhoto(batch, { dateStr: photoDate, sessionIdx: sessions.length - 1, kind: 'out', photo, pos });
       await batch.commit();
-      toast('سُجّل انصرافك. يومك عليه «نسيان بصمة الحضور» — قدّم طلب تصحيح من «أدائي».', 'ok');
+      toast(hasDeviceIn ? 'تم تسجيل الانصراف'
+        : 'سُجّل انصرافك. يومك عليه «نسيان بصمة الحضور» — قدّم طلب تصحيح من «أدائي».', 'ok');
     } else {
       const sessions = preSessions;
       sessions[openIdx] = {
