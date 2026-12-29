@@ -609,9 +609,12 @@ service cloud.firestore {
             : d().type == 'attendanceFix' ? fixOk()
             : leaveOk())
         /* السلسلة إن وُجدت تبدأ من الصفر وبلا اعتمادات مسبقة — لا يقدر الموظف
-           يُنشئ طلباً «مرّ على مديره» أصلاً. */
+           يُنشئ طلباً «مرّ على مديره» أصلاً.
+           ⚠️ وآخر خطوة للموارد البشرية دائماً: السلسلة يكتبها جهاز الموظف، فبدون
+           هذا الشرط يرسل chain:['manager'] ويصير اعتماد مديره نهائياً. */
         && (!('chain' in d()) || (
              d().chain is list && d().chain.size() > 0 && d().chain.size() <= 4
+          && d().chain[d().chain.size() - 1] == 'admin'
           && d().step == 0
           && d().approvals is list && d().approvals.size() == 0))
         /* kills the stored-XSS vector: javascript: / data: links can't be stored */
@@ -998,9 +1001,13 @@ service cloud.firestore {
 
        ⚠️ إضافة فقط حتى على الأدمن: الحذف والتعديل ممنوعان نهائياً. مسير
        معتمَد يمكن «إلغاء اعتماده» بإنشاء وثيقة إلغاء، لا بمحو الأصل — تماماً
-       كسجل الحركات. تصحيح خطأ في مسير مصروف يكون بقيد تسوية لا بتزوير التاريخ. */
+       كسجل الحركات. تصحيح خطأ في مسير مصروف يكون بقيد تسوية لا بتزوير التاريخ.
+
+       ⚠️ القراءة للأدمن وحده: الوثيقة الواحدة تحمل رواتب الشركة كلها في rows،
+       ولا توجد قراءة جزئية من مصفوفة داخل وثيقة — فمن يقرأها يقرأ راتب كل زميل.
+       لو احتاج الموظف قسيمته يوماً فتُكتب في وثيقة تخصّه، لا بفتح هذه. */
     match /payrollRuns/{cycleKey} {
-      allow read: if isActive();
+      allow read: if isAdmin();
       allow create: if isAdmin()
         && d().cycleKey == cycleKey
         && d().approvedBy == me().name
