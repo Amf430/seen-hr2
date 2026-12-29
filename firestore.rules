@@ -420,7 +420,9 @@ service cloud.firestore {
 
        `deduct` stays free-form on purpose — unpaid leave is legitimately
        deduct:false (see seedSettings). It is not a security boundary; the
-       days/range bond is.                                                  */
+       days/range bond is. The approval never reads it: whether a leave is
+       deducted comes from the leave type in settings (leave-balance.js), and
+       the approver's write replaces this value.                            */
     function leaveOk() {
       return isYmd(d().startDate) && isYmd(d().endDate)
           && d().endDate >= d().startDate
@@ -497,7 +499,10 @@ service cloud.firestore {
           && d().chain == p().chain
           && d().status == (lastStep() ? 'approved' : 'pending')
           && d().reviewedBy == me().name
-          && only(['step','approvals','status','reviewedBy','reviewedAt','rejectReason']))
+          && (only(['step','approvals','status','reviewedBy','reviewedAt','rejectReason'])
+              || (lastStep() && leaveDeductionOk()
+                  && only(['step','approvals','status','reviewedBy','reviewedAt','rejectReason',
+                           'deduct','deductedDays']))))
         ||
         /* الرفض يوقف السلسلة كلها فوراً — لا تتقدّم الخطوة */
         (d().status == 'rejected'
@@ -507,6 +512,37 @@ service cloud.firestore {
           && d().rejectReason is string && d().rejectReason.size() > 0
           && only(['status','rejectReason','reviewedBy','reviewedAt']))
       );
+    }
+
+    /* ───────────── كم انخصم فعلاً ─────────────
+       الاعتماد النهائي يكتب على الطلب ما خُصم من الرصيد، والإلغاء يُرجع هذا
+       الرقم نفسه. بدونه كان الإلغاء يُرجع أيام الطلب كاملة: رصيد ٣، وإجازة ٥
+       خُصم منها ٣، ثم إلغاء يجعل الرصيد ٥.
+
+       ⚠️ `deduct` يُكتب هنا مع الرقم لأن القيمة الأولى يرسلها جهاز الموظف.
+       الأدمن يستبدلها بقيمة نوع الإجازة من الإعدادات.
+
+       ⚠️ والحقلان اختياريان: واجهة قديمة مفتوحة وقت النشر تعتمد بلا كتابتهما،
+       وإلزامهما يوقف اعتمادها إلى أن تُحدَّث الصفحة. */
+    function leaveDeductionOk() {
+      return p().type == 'leave' && isAdmin()
+          && d().deduct is bool
+          && d().deductedDays is number
+          && d().deductedDays >= 0 && d().deductedDays <= p().days
+          && (d().deduct || d().deductedDays == 0);
+    }
+
+    /* إلغاء موافقة نهائية على طلب بسلسلة. chainStepOk() لا تفتحه لأنها تشترط
+       أن يكون الطلب معلَّقاً، فكان زرّ الإلغاء يُرفض لكل طلب بسلسلة.
+       ⚠️ الأدمن وحده، ولا يلغي طلبه هو: الإلغاء يُرجع رصيداً. */
+    function chainRevokeOk() {
+      return isAdmin()
+          && p().status == 'approved' && d().status == 'rejected'
+          && !isMine(p().employeeUid)
+          && d().reviewedBy == me().name
+          && d().rejectReason is string
+          && d().rejectReason.size() > 0 && d().rejectReason.size() <= 500
+          && only(['status','rejectReason','reviewedBy','reviewedAt']);
     }
 
     function permissionTimeOk(v) {
@@ -604,6 +640,8 @@ service cloud.firestore {
         && (!('attendanceUid' in d()) || d().type == 'attendanceFix')
         && d().status == 'pending'
         && d().reviewedBy == '' && d().reviewedAt == null && d().rejectReason == ''
+        /* الرقم الذي يُرجعه الإلغاء إلى الرصيد — لا يضعه صاحب الطلب */
+        && !('deductedDays' in d())
         && d().createdAt == request.time
         && (d().type == 'permission' ? permOk()
             : d().type == 'attendanceFix' ? fixOk()
@@ -626,7 +664,7 @@ service cloud.firestore {
            Requests WITHOUT a `chain` field fall through to the legacy paths
            below and behave exactly as before. Nothing already in the database
            changes meaning; the chain is opt-in per leave type. */
-        (hasChain() && chainStepOk())
+        (hasChain() && (chainStepOk() || chainRevokeOk()))
         /* ── legacy single-step: admin decides anything ── */
         || (isAdmin() && !hasChain())
         /* manager: permissions only, not their own, and ONLY the review fields.
@@ -1079,13 +1117,39 @@ service cloud.firestore {
           && ((d().action == 'apply' && d().penaltyMinutes in [60,120,180])
               || (d().action == 'reverse' && d().penaltyMinutes == 0));
       }
+      /* القيد العكسي: يُبطل تصحيح وقت بعينه فيعود اليوم إلى بصماته الأصلية.
+         تصحيحٌ مضادّ بوقت آخر لا يكفي هنا — البصمة كانت ناقصة أصلاً، ولا وقت
+         يُكتب يعيدها ناقصة.
+
+         ⚠️ يُقرأ الأصل من السيرفر ويُطابَق حقلاً حقلاً: قيد عكسي لتصحيح غير
+         موجود أو ليوم آخر يدخل السجل ولا يُحذف منه أبداً.
+         ⚠️ والمعرّف مشتقّ من معرّف الأصل، فالإلغاء الثاني لنفس التصحيح يقع على
+         وثيقة موجودة وترفضه قاعدة منع التعديل. */
+      function reversedEntry() {
+        return get(/databases/$(database)/documents/attendanceAdjustments/$(d().reversesId)).data;
+      }
+      function timeCorrectionReversalOk() {
+        return d().adjustmentType == 'timeCorrectionReversal'
+          && d().keys().hasOnly(['adjustmentType','reversesId','employeeUid','employeeName','date',
+                                 'coll','sessionIdx','field','reason','byUid','byName','at'])
+          && d().employeeName is string && d().employeeName.size() <= 120
+          && d().reversesId is string && d().reversesId.size() <= 300
+          && d().reversesId.matches('^[^/]+$')
+          && id == d().reversesId + '_reversal'
+          && !('adjustmentType' in reversedEntry())
+          && reversedEntry().employeeUid == d().employeeUid
+          && reversedEntry().date        == d().date
+          && reversedEntry().coll        == d().coll
+          && reversedEntry().sessionIdx  == d().sessionIdx
+          && reversedEntry().field       == d().field;
+      }
       allow read: if isAdmin()
         || (isActive() && resource != null && isMine(p().employeeUid))
         || adjustmentCurrentUserSameDept()
         || adjustmentHistoricalSameDept();
       allow create: if isAdmin()
         && adjustmentAuditOk()
-        && (timeCorrectionOk() || missingPunchPenaltyOk());
+        && (timeCorrectionOk() || missingPunchPenaltyOk() || timeCorrectionReversalOk());
       allow update, delete: if false;
     }
 

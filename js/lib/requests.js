@@ -7,17 +7,20 @@ import {
   serverTimestamp, runTransaction, Timestamp
 } from './firebase.js';
 import { getMe, getSettings } from './state.js';
+import { approvalEffect, revocationEffect, leaveTypeOf, overlappingLeaves } from './leave-balance.js';
+import { TIME_CORRECTION_REVERSAL, reversalIdOf } from './attendance-pipeline.js';
 import { hasChain, chainStep, isLastStep, ownsCurrentStep,
          CHAIN_ROLE_AR, chainRoleAr } from './perms.js';
 import { toast, safeUrl } from './dom.js';
 import { logAction } from './audit.js';
-import { ymd, ymdKsa } from './dates.js';
+import { REQUEST_TYPE_AR } from './dates.js';
+import { fmtDate } from './format.js';
 /* ⚠️ النوافذ الزمنية في وحدة نقيّة مستقلة — هذا الملف يجرّ firebase فلا
    يُستورد في node، وإبقاؤها هنا كان يفرض نسخة ثانية داخل ملف الاختبار. */
 import { PERM_BACKDATE_DAYS, permOldestDate, permWindowOpen,
          FIX_WINDOW_DAYS, FIX_MAX_PER_CYCLE, fixOldestDate, fixWindowOpen,
          fixCountInCycle, fixableAttendanceRows } from './request-windows.js';
-import { attendanceUidOf } from './permission-link.js';
+import { attendanceUidOf, employeeUidsOf } from './permission-link.js';
 
 /* ═══════════════════════════════════════════════════════════════════════════
    نافذة الاستئذان — ثلاثة أيام ثم تُغلق
@@ -41,6 +44,10 @@ import { attendanceUidOf } from './permission-link.js';
    هذا الملف يعطي الرسالة المفهومة قبل أن يصطدم بها الموظف. أي تغيير هنا
    يتغيّر هناك، وإلا رُفض الطلب برسالة صلاحيات غامضة.
    ═══════════════════════════════════════════════════════════════════════════ */
+export const leaveClashText = (r) =>
+  `عندك إجازة ${r.status === 'approved' ? 'معتمدة' : 'تحت المراجعة'} من ${fmtDate(r.startDate)} إلى ${fmtDate(r.endDate)}. اختر أيام غيرها، أو ${
+    r.status === 'approved' ? 'راجع الموارد البشرية' : 'ألغِها من «طلباتي»'}`;
+
 /* ── إنشاء طلب ──
    الحقول التعريفية (الاسم، القسم، الرقم الوظيفي) تُقرأ من ملف الموظف نفسه.
    القاعدة على السيرفر تتحقق أنها تطابق الملف فعلاً، فما عاد الموظف يقدر
@@ -67,6 +74,14 @@ export async function submitRequest(data) {
     data.attachmentLink = clean;
   }
   try {
+    /* ⚠️ استعلام جديد لا الطلبات المحفوظة في الذاكرة: ذاكرة المدير تحمل
+       طلبات قسمه الحالي، وإجازته المسجَّلة تحت قسم سابق ليست فيها.
+       ⚠️ والمنع في الواجهة وحدها — القاعدة لا تستعلم عن طلبات أخرى. من
+       يتجاوزه يظهر تداخله لمن يعتمد (openApprove). */
+    if (data.type === 'leave') {
+      const [clash] = overlappingLeaves(data, await requestsOfUser(me), me);
+      if (clash) { toast(leaveClashText(clash), 'err'); return false; }
+    }
     await addDoc(collection(db, 'requests'), {
       ...data,
       employeeUid:   me.id,
@@ -111,34 +126,63 @@ export async function submitRequest(data) {
       والعدّاد معروض في تحليلات الموارد البشرية.
 
    ولماذا سقف أصلاً: بلا حدّ يصير التصحيح باباً خلفياً يُلغي معنى البصمة. */
-/* ── هل يمسّ هذا الطلب رصيد الموظف؟ ──
-   إجازة، بخصم، ولها نوع معرَّف. الاستئذان لا يمسّ الرصيد أبداً. */
-const touchesBalance = (r) => r.type === 'leave' && !!r.deduct && !!r.leaveTypeId;
+/* ═══ ما يكتبه القرار خارج وثيقة الطلب ═══
 
-/* ⚠️ الرصيد الجديد بعد التعديل. sign=-1 خصم، sign=+1 إعادة.
-   Math.max(0,…) يمنع الرصيد السالب، وقاعدة القبول على السيرفر تمنع days
-   السالبة أصلاً — وهي التي كانت تسمح بتحويل الخصم إلى زيادة. */
-function nextBalances(userData, r, sign) {
-  const t = (getSettings().leaveTypes || []).find((x) => x.id === r.leaveTypeId);
-  const bal = { ...((userData && userData.balances) || {}) };
-  const cur = (bal[r.leaveTypeId] != null) ? bal[r.leaveTypeId] : (t ? t.balance : 0);
-  bal[r.leaveTypeId] = Math.max(0, cur + sign * (r.days || 0));
-  return bal;
-}
+   اعتماد إجازة يخصم الرصيد، وإلغاؤها يُرجع ما خُصم. واعتماد تصحيح بصمة يكتب
+   قيده، وإلغاؤه يكتب القيد العكسي. ومكانها واحد لأن الطلب يُعتمد من طريقين
+   (بسلسلة وبدونها)، ونسختان تعطيان رقمين لنفس الإجازة حسب الطريق.
 
-/* ═══ المستهلك المعتمَد (المرحلة ٨) ═══
+   ⚠️ كل القراءات هنا، والكتابة في الدالة المُرجَعة: Firestore يرفض أي قراءة
+   بعد أول كتابة في المعاملة.
 
-   ⚠️ الاتجاه معكوس عن balances: هنا الاعتماد **يزيد** المستهلك، وهناك
-   **ينقص** المتبقّي. فـ sign=-1 (خصم من الرصيد) يعني +days على المستهلك.
-   خلط الاتجاهين يعطي موظفاً ضعف رصيده أو صفراً — لذلك الطرح صريح هنا.
+   → { fields: ما يُضاف على وثيقة الطلب, write: يكتب الباقي } */
+async function decisionEffect(tx, cur, decision, reason = '') {
+  const nothing = { fields: {}, write: () => {} };
 
-   ⚠️ ولا Math.max(0) على الاستهلاك: المستهلك السالب مستحيل منطقياً، ووجوده
-   يعني خطأً في مكان آخر يجب أن يظهر لا أن يُقصّ عند الصفر فيُخفى. */
-function nextLeaveUsed(userData, r, sign) {
-  const used = { ...((userData && userData.leaveUsed) || {}) };
-  const cur = Number(used[r.leaveTypeId] || 0);
-  used[r.leaveTypeId] = Math.max(0, cur - sign * (Number(r.days) || 0));
-  return used;
+  if (cur.type === 'leave') {
+    const type = leaveTypeOf(cur, getSettings().leaveTypes);
+    /* ⚠️ نوع غير موجود لا يُعتمد: لا يُعرف هل ينخصم ولا هل هو مدفوع، والجواب
+       الوحيد المتاح هو ما كتبه جهاز الموظف على الطلب. */
+    if (decision === 'approve' && !type) throw new Error('leave-type-gone');
+    const touches = decision === 'approve' ? type.deduct : cur.deduct;
+    const uref = doc(db, 'users', cur.employeeUid);
+    const usnap = touches ? await tx.get(uref) : null;
+    const user = usnap && usnap.exists() ? usnap.data() : null;
+    const approved = decision === 'approve' ? approvalEffect(user, cur, type) : null;
+    const patch = approved ? approved.user : revocationEffect(user, cur, type);
+    return {
+      fields: approved ? approved.request : {},
+      /* ⚠️ الحقلان معاً في **نفس المعاملة** — مرحلة انتقالية مقصودة.
+         `balances` هو ما تقرؤه الشاشات القديمة، و`leaveUsed` هو ما يقرؤه
+         النموذج الجديد (leave-balance.js). كتابة أحدهما دون الآخر تجعل
+         شاشتين تعرضان رقمين مختلفين لنفس الموظف في نفس اللحظة.
+
+         ولا تُفصَل عن تغيير الحالة أبداً — اقرأ التعليق فوق reviewRequest:
+         الفصل كان يترك طلباً معتمَداً برصيد لم يُخصم.
+
+         الحذف يكون بعد تحوّل كل الشاشات، في تنظيف منفصل ومقصود. */
+      write: () => { if (patch) tx.update(uref, patch); }
+    };
+  }
+
+  if (cur.type === 'attendanceFix') {
+    const me = getMe();
+    const adj = fixAdjustment(cur, me);
+    if (!adj) return nothing;
+    const ref = (id) => doc(db, 'attendanceAdjustments', id);
+    /* ⚠️ تصحيح البصمة يُكتب في **نفس المعاملة** مع الاعتماد النهائي.
+       الفصل يترك طلباً معتمَداً بلا تعديل مطبَّق — وهو نفس الدرس المكتوب
+       فوق reviewRequest. والكتابة على الأدمن وحده: قاعدة
+       attendanceAdjustments تشترط isAdmin()، والتعديل يمسّ المسير. */
+    if (decision === 'approve')
+      return { fields: {}, write: () => tx.set(ref(adj.id), adj.data) };
+    const original = await tx.get(ref(adj.id));
+    if (!original.exists()) return nothing;
+    return { fields: {}, write: () => tx.set(ref(reversalIdOf(adj.id)),
+      fixReversal(adj.id, original.data(), me, reason)) };
+  }
+
+  return nothing;
 }
 
 /* ═══════════════════════════════════════════════════════════════════════════
@@ -152,38 +196,22 @@ function nextLeaveUsed(userData, r, sign) {
         الزر، لأن تبويبين مفتوحين أو مديرين اثنين يتجاوزانه.
 
    ⚠️ ترتيب Firestore الإلزامي: كل القراءات قبل أي كتابة داخل المعاملة.
-   ═══════════════════════════════════════════════════════════════════════════ */
-async function reviewRequest(r, { from, to, sign, fields }) {
-  const rref = doc(db, 'requests', r.id);
-  /* sign=0 (الرفض) لا يمسّ الرصيد إطلاقاً — لا قراءة للمستخدم ولا كتابة.
-     مهمّ لمدير القسم: قاعدة users لا تسمح له بالكتابة على ملف موظفه. */
-  const needsBalance = sign !== 0 && touchesBalance(r);
-  const uref = needsBalance ? doc(db, 'users', r.employeeUid) : null;
 
+   decision: 'approve' · 'revoke' · وبلا قيمة للرفض: لم يُخصم شيء بعد فلا
+   قراءة للمستخدم ولا كتابة. مهمّ لمدير القسم: قاعدة users لا تسمح له
+   بالكتابة على ملف موظفه.
+   ═══════════════════════════════════════════════════════════════════════════ */
+async function reviewRequest(r, { from, to, decision, fields }) {
+  const rref = doc(db, 'requests', r.id);
   await runTransaction(db, async (tx) => {
-    /* ── القراءات ── */
     const snap = await tx.get(rref);
     if (!snap.exists()) throw new Error('request-gone');
     if (snap.data().status !== from) throw new Error('already-reviewed');
-    const usnap = needsBalance ? await tx.get(uref) : null;
+    const effect = decision
+      ? await decisionEffect(tx, { ...snap.data(), id: r.id }, decision, fields.rejectReason) : null;
 
-    /* ── الكتابات ── */
-    tx.update(rref, { status: to, ...fields });
-    if (needsBalance && usnap && usnap.exists()) {
-      /* ⚠️ الحقلان معاً في **نفس المعاملة** — مرحلة انتقالية مقصودة.
-         `balances` هو ما تقرؤه الشاشات القديمة، و`leaveUsed` هو ما يقرؤه
-         النموذج الجديد (leave-balance.js). كتابة أحدهما دون الآخر تجعل
-         شاشتين تعرضان رقمين مختلفين لنفس الموظف في نفس اللحظة.
-
-         ولا تُفصَل عن تغيير الحالة أبداً — اقرأ التعليق فوق هذه الدالة:
-         الفصل كان يترك طلباً معتمَداً برصيد لم يُخصم.
-
-         الحذف يكون بعد تحوّل كل الشاشات، في تنظيف منفصل ومقصود. */
-      tx.update(uref, {
-        balances:  nextBalances(usnap.data(), r, sign),
-        leaveUsed: nextLeaveUsed(usnap.data(), r, sign)
-      });
-    }
+    tx.update(rref, { status: to, ...fields, ...(effect ? effect.fields : {}) });
+    if (effect) effect.write();
   });
 }
 
@@ -191,6 +219,7 @@ const REVIEW_ERRORS = {
   'already-reviewed': 'هذا الطلب روجِع بالفعل — حدّث الصفحة لترى حالته الحالية',
   'step-moved':       'تقدّمت السلسلة خطوةً بينما كانت الصفحة مفتوحة — حدّثها',
   'request-gone':     'الطلب لم يعد موجوداً',
+  'leave-type-gone':  'نوع الإجازة في هذا الطلب غير موجود في الإعدادات. ارفضه واطلب من الموظف يقدمه من جديد',
   'permission-denied':'ما عندك صلاحية لمراجعة هذا الطلب'
 };
 const reviewError = (e) => REVIEW_ERRORS[e.code] || REVIEW_ERRORS[e.message] || 'تعذّر تنفيذ العملية';
@@ -214,8 +243,6 @@ async function approveChainStep(r) {
   const me = getMe();
   const rref = doc(db, 'requests', r.id);
   const last = isLastStep(r);
-  const needsBalance = last && touchesBalance(r);
-  const uref = needsBalance ? doc(db, 'users', r.employeeUid) : null;
 
   await runTransaction(db, async (tx) => {
     const snap = await tx.get(rref);
@@ -223,7 +250,7 @@ async function approveChainStep(r) {
     const cur = snap.data();
     if (cur.status !== 'pending') throw new Error('already-reviewed');
     if ((cur.step || 0) !== chainStep(r)) throw new Error('step-moved');
-    const usnap = needsBalance ? await tx.get(uref) : null;
+    const effect = last ? await decisionEffect(tx, { ...cur, id: r.id }, 'approve') : null;
 
     tx.update(rref, {
       step: (cur.step || 0) + 1,
@@ -232,26 +259,10 @@ async function approveChainStep(r) {
       status: last ? 'approved' : 'pending',
       reviewedBy: me.name,
       reviewedAt: serverTimestamp(),
-      rejectReason: ''
+      rejectReason: '',
+      ...(effect ? effect.fields : {})
     });
-    if (needsBalance && usnap && usnap.exists()) {
-      /* ⚠️ الحقلان معاً — نفس علّة reviewRequest أعلاه. كتابة balances وحده
-         هنا كانت تجعل الطلبات ذات السلسلة تتباعد عن الطلبات المباشرة:
-         نفس الموظف، ونفس الإجازة، ورقمان مختلفان حسب طريق الاعتماد. */
-      tx.update(uref, {
-        balances:  nextBalances(usnap.data(), r, -1),
-        leaveUsed: nextLeaveUsed(usnap.data(), r, -1)
-      });
-    }
-
-    /* ⚠️ تصحيح البصمة يُكتب في **نفس المعاملة** مع الاعتماد النهائي.
-       الفصل يترك طلباً معتمَداً بلا تعديل مطبَّق — وهو نفس الدرس المكتوب
-       فوق reviewRequest. والكتابة على الأدمن وحده: قاعدة
-       attendanceAdjustments تشترط isAdmin()، والتعديل يمسّ المسير. */
-    if (last && r.type === 'attendanceFix' && me.role === 'admin') {
-      const adj = fixAdjustmentPayload(r, me);
-      if (adj) tx.set(doc(db, 'attendanceAdjustments', adj.id), adj.data);
-    }
+    if (effect) effect.write();
   });
 }
 
@@ -259,7 +270,7 @@ async function approveChainStep(r) {
    ⚠️ يُرجع null لو تعذّر بناء الطابع الزمني — فلا يُكتب قيد نصفه صحيح.
    الطلب يبقى معتمَداً والأدمن يرى أن التعديل لم يُطبَّق، وهو أوضح من قيد
    بوقت خاطئ يدخل المسير بصمت. */
-function fixAdjustmentPayload(r, me) {
+function fixAdjustment(r, me) {
   const t = String(r.claimedTime || '');
   if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(t)) return null;
   const when = new Date(`${r.date}T${t}:00`);
@@ -287,18 +298,35 @@ function fixAdjustmentPayload(r, me) {
   return { id: `${targetUid}_${r.date}_zkAttendance_${data.sessionIdx}_${field}_${r.id}`, data };
 }
 
+/* القيد الذي يُبطل التصحيح. حقول المكان تُنسخ من الأصل المحفوظ لا من الطلب:
+   القاعدة تطابقهما، والأصل هو ما طُبِّق فعلاً. */
+const fixReversal = (id, original, me, reason) => ({
+  adjustmentType: TIME_CORRECTION_REVERSAL,
+  reversesId:   id,
+  employeeUid:  original.employeeUid,
+  employeeName: original.employeeName,
+  date:         original.date,
+  coll:         original.coll,
+  sessionIdx:   original.sessionIdx,
+  field:        original.field,
+  reason:       `إلغاء تصحيح — ${String(reason).slice(0, 200)}`,
+  byUid:        me.id,
+  byName:       me.name,
+  at:           serverTimestamp()
+});
+
 export async function approve(r) {
   const me = getMe();
   try {
     if (hasChain(r)) {
       await approveChainStep(r);
       await logAction(isLastStep(r) ? 'اعتماد نهائي لطلب' : 'اعتماد خطوة في سلسلة الموافقات',
-        `${r.type === 'permission' ? 'استئذان' : 'إجازة'} — ${r.employeeName} — خطوة ${chainStep(r) + 1}/${r.chain.length}`);
+        `${REQUEST_TYPE_AR[r.type]} — ${r.employeeName} — خطوة ${chainStep(r) + 1}/${r.chain.length}`);
       toast(isLastStep(r) ? 'اعتُمد الطلب نهائياً' : 'وُقِّعت خطوتك — انتقل الطلب للخطوة التالية', 'ok');
       return;
     }
     await reviewRequest(r, {
-      from: 'pending', to: 'approved', sign: -1,
+      from: 'pending', to: 'approved', decision: 'approve',
       fields: { reviewedBy: me.name, reviewedAt: serverTimestamp(), rejectReason: '' }
     });
   } catch (e) {
@@ -306,31 +334,32 @@ export async function approve(r) {
     toast(reviewError(e), 'err');
     throw e;                      /* المنادي يعيد تفعيل الزر */
   }
-  await logAction('موافقة على طلب', `${r.type === 'permission' ? 'استئذان' : 'إجازة'} — ${r.employeeName}`);
+  await logAction('موافقة على طلب', `${REQUEST_TYPE_AR[r.type]} — ${r.employeeName}`);
   toast('تمت الموافقة على الطلب', 'ok');
 }
 
 export async function reject(r, reason) {
   const me = getMe();
   await reviewRequest(r, {
-    from: 'pending', to: 'rejected', sign: 0,   /* لم يُخصم شيء بعد → لا شيء يُعاد */
+    from: 'pending', to: 'rejected',
     fields: { rejectReason: reason, reviewedBy: me.name, reviewedAt: serverTimestamp() }
   });
   await logAction('رفض طلب', `${r.employeeName} — ${reason}`);
   toast('تم رفض الطلب');
 }
 
-/* إلغاء موافقة سابقة — يُعاد الرصيد المخصوم مع تغيير الحالة، لا قبله.
+/* إلغاء موافقة سابقة — يُعاد الرصيد المخصوم وتُبطَل البصمة المصحَّحة مع
+   تغيير الحالة، لا قبله.
    الشرط from:'approved' يمنع إعادة الرصيد مرتين لو ضُغط الزر من تبويبين. */
 export async function revokeApproval(r, reason) {
   const me = getMe();
   await reviewRequest(r, {
-    from: 'approved', to: 'rejected', sign: +1,
+    from: 'approved', to: 'rejected', decision: 'revoke',
     fields: { rejectReason: reason, reviewedBy: me.name, reviewedAt: serverTimestamp() }
   });
   await logAction('إلغاء موافقة',
-    `${r.type === 'permission' ? 'استئذان' : 'إجازة'} — ${r.employeeName} — ${reason}`);
-  toast('تم إلغاء الموافقة' + (touchesBalance(r) ? ' وإعادة الرصيد' : ''), 'ok');
+    `${REQUEST_TYPE_AR[r.type]} — ${r.employeeName} — ${reason}`);
+  toast('تم إلغاء الموافقة', 'ok');
 }
 
 /* سحب الموظف لطلبه — القاعدة تسمح فقط بـ pending ← cancelled */
@@ -351,8 +380,9 @@ export async function deleteRequests(list) {
   return done;
 }
 
-export async function requestsOfUser(uid) {
-  const snap = await getDocs(query(collection(db, 'requests'), where('employeeUid', '==', uid)));
+export async function requestsOfUser(user) {
+  const snap = await getDocs(query(collection(db, 'requests'),
+    where('employeeUid', 'in', employeeUidsOf(user))));
   return snap.docs.map((d) => ({ id: d.id, ...d.data() }));
 }
 

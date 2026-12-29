@@ -61,6 +61,14 @@ export const isLastStep = (r) => hasChain(r) && chainStep(r) + 1 >= r.chain.leng
 export const chainEndsWithAdmin = (chain) =>
   Array.isArray(chain) && chain.length > 0 && chain[chain.length - 1] === 'admin';
 
+/* من يلغي موافقة تمّت — مطابق لـ chainRevokeOk() في firestore.rules: الأدمن
+   وحده، ولا يلغي طلبه هو إن كان بسلسلة. */
+export function canRevoke(r) {
+  const me = getMe();
+  return !!me && me.role === 'admin' && r.status === 'approved'
+    && !(hasChain(r) && requestBelongsToEmployee(r, me));
+}
+
 export const CHAIN_ROLE_AR = { manager: 'مدير القسم', admin: 'الموارد البشرية' };
 export const chainRoleAr = (k) => CHAIN_ROLE_AR[k] || k;
 

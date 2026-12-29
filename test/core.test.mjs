@@ -22,7 +22,7 @@ import { resolveShift, shiftHours, shiftWindowFor, shiftText,
 import { haversine, nearestBranch, geoRuleFor, branchesOf, activeBranches,
          REMOTE_BRANCH_ID } from '../js/lib/geo.js';
 import { canApprove, canApproveType, hasChain, chainStep, isLastStep,
-         chainEndsWithAdmin, ownsCurrentStep } from '../js/lib/perms.js';
+         chainEndsWithAdmin, ownsCurrentStep, canRevoke } from '../js/lib/perms.js';
 /* ⚠️ ymd() لا toISOString(): الدورة تُبنى على منتصف ليل محلّي، و toISOString
    تحوّله UTC — ففي UTC+3 يقرأ ٢٦ أغسطس على أنه ٢٥. */
 import { cycleOf, ymd } from '../js/lib/dates.js';
@@ -296,6 +296,16 @@ eq('ولا يعتمد صاحبُ الطلب خطوته ولو ملك الدور'
 setMe(MGR);
 eq('ولا يعتمد طلبه التاريخي في السلسلة', false,
    ownsCurrentStep({ ...chained, employeeUid: 'm-old' }));
+
+/* إلغاء موافقة تمّت — مرآة chainRevokeOk() في القواعد */
+const done = { ...chained, step: 2, status: 'approved' };
+eq('مدير القسم لا يلغي موافقة', false, canRevoke(done));
+setMe(ADMIN);
+eq('الأدمن يلغي طلباً معتمداً بسلسلة',   true,  canRevoke(done));
+eq('ويلغي استئذاناً معتمداً بلا سلسلة',  true,  canRevoke({ ...permReq, status: 'approved' }));
+eq('ولا زرّ على طلب معلَّق أو مرفوض',    [false, false],
+   [canRevoke(chained), canRevoke({ ...done, status: 'rejected' })]);
+eq('ولا يلغي طلبه هو بسلسلة',            false, canRevoke({ ...done, employeeUid: ADMIN.id }));
 
 /* ═════════════════════ ٨. الدورة الشهرية ٢٦ ← ٢٥ ═════════════════════ */
 group('٨. دورة الرواتب — من ٢٦ إلى ٢٥');

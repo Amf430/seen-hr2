@@ -24,7 +24,7 @@
 <div id="sum"></div>
 
 <script type="module">
-import { setSettings } from '../../js/lib/state.js';
+import { setSettings, getSettings } from '../../js/lib/state.js';
 import { cycleOf, ymd } from '../../js/lib/dates.js';
 import { hm } from '../../js/lib/format.js';
 import { computePayroll, isUnpaidLeave, payrollConfig, PAYROLL_RULES_VERSION } from '../../js/lib/payroll.js';
@@ -977,6 +977,19 @@ eq('isUnpaidLeave تقرأ علم النوع', true,  isUnpaidLeave({ leaveTypeI
 eq('والمدفوعة ليست بدون راتب',    false, isUnpaidLeave({ leaveTypeId: LT_ANNUAL }));
 eq('وتسقط على نص التصنيف عند غياب النوع',
    true, isUnpaidLeave({ leaveTypeId:'مجهول', categoryLabel:'إجازة بدون راتب' }));
+{
+  /* نوع بلا علم unpaid — وهو شكل «بدون راتب» القديم في الإعدادات */
+  const before = getSettings();
+  setSettings({ ...before, leaveTypes: [{ id:'np', label:'إجازة بدون راتب', deduct:false },
+                                        { id:'an', label:'إجازة سنوية', deduct:true }] });
+  eq('بلا علم: اسم النوع في الإعدادات هو الحَكم', true,
+     isUnpaidLeave({ leaveTypeId:'np', categoryLabel:'إجازة بدون راتب' }));
+  eq('⚠️ وما يكتبه جهاز الموظف لا يجعلها مدفوعة', true,
+     isUnpaidLeave({ leaveTypeId:'np', categoryLabel:'إجازة سنوية' }));
+  eq('ولا يجعل المدفوعة بدون راتب', false,
+     isUnpaidLeave({ leaveTypeId:'an', categoryLabel:'إجازة بدون راتب' }));
+  setSettings(before);
+}
 
 /* ══════════════════ ٥. حدود لا يجوز تجاوزها ══════════════════ */
 group('٥. حدود المسير');

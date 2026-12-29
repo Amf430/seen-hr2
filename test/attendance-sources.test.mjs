@@ -382,6 +382,37 @@ eq('Pipeline المسير يطبق التصحيح ثم يختار physical', '08
    adjustedPayrollAttendance(users, { attendanceSource: 'physical' }, [rawDay], [],
      [adj('in', at('08:00'))])[0].sessions[0].in.toTimeString().slice(0, 5));
 
+console.log('\n\x1b[1m═══ القيد العكسي لتصحيح وقت ═══\x1b[0m');
+{
+  const hm = (v) => (v ? v.toTimeString().slice(0, 5) : null);
+  const fix = adj('out', at('18:00'), { id: 'fix', at: { toMillis: () => 5 } });
+  const undo = (over = {}) => ({
+    id: 'fix_reversal', adjustmentType: 'timeCorrectionReversal', reversesId: 'fix',
+    employeeUid: 'newUid', employeeName: 'سالم', date: '2026-08-18',
+    coll: 'zkAttendance', sessionIdx: 0, field: 'out', at: { toMillis: () => 9 }, ...over
+  });
+  const day = rec('newUid', 'device', [{ in: at('08:00'), out: null }]);
+  const outOf = (list, recs = [day]) => applyAllAttendanceAdjustments(recs, list, 'zkAttendance');
+
+  eq('قبل الإلغاء: الخروج مصحَّح',               '18:00', hm(outOf([fix])[0].sessions[0].out));
+  eq('⚠️ بعد الإلغاء: الخروج ناقص كما سُجّل',     null, hm(outOf([fix, undo()])[0].sessions[0].out));
+  eq('وترتيب وصول القيدين لا يغيّر النتيجة',      null, hm(outOf([undo(), fix])[0].sessions[0].out));
+  eq('والدخول الأصلي لا يُمسّ',                   '08:00', hm(outOf([fix, undo()])[0].sessions[0].in));
+  eq('⚠️ ويوم بلا سجل لا يبقى له يوم فارغ',       0, outOf([fix, undo()], []).length);
+  eq('تصحيح أحدث لنفس البصمة يبقى نافذاً',        '17:30',
+     hm(outOf([fix, undo(), adj('out', at('17:30'), { id: 'later', at: { toMillis: () => 7 } })])[0].sessions[0].out));
+  eq('وتصحيح أقدم يعود نافذاً',                  '17:00',
+     hm(outOf([adj('out', at('17:00'), { id: 'older', at: { toMillis: () => 1 } }), fix, undo()])[0].sessions[0].out));
+  eq('وقيد عكسي لتصحيح آخر لا أثر له هنا',        '18:00', hm(outOf([fix, undo({ reversesId: 'x' })])[0].sessions[0].out));
+  eq('وعكس التصحيح لا يُسقط خصم البصمة الناقصة',  60,
+     missingPunchPenaltyState(outOf([fix, undo(), {
+       id: 'pen', adjustmentType: 'missingPunchPenalty', employeeUid: 'newUid', date: '2026-08-18',
+       coll: 'zkAttendance', sessionIdx: 0, field: 'out', action: 'apply', penaltyMinutes: 60,
+       at: { toMillis: () => 3 } }])[0]).minutes);
+  eq('والمسير يقرأ اليوم بلا التصحيح الملغى',      null,
+     hm(adjustedPayrollAttendance(users, { attendanceSource: 'both' }, [day], [], [fix, undo()])[0].sessions[0].out));
+}
+
 console.log('\n\x1b[1m═══ خصم البصمة الناقصة append-only ═══\x1b[0m');
 const penalty = (field, minutes, over = {}) => ({
   id: over.id || `p-${field}-${minutes}`,
