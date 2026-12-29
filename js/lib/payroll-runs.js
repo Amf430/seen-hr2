@@ -24,7 +24,7 @@
 
 import { db, doc, getDoc, setDoc, collection, getDocs, serverTimestamp } from './firebase.js';
 import { getMe } from './state.js';
-import { payrollConfig } from './payroll.js';
+import { payrollConfig, PAYROLL_RULES_VERSION } from './payroll.js';
 import { logAction } from './audit.js';
 
 /* ⚠️ الصفوف تُختصر عمداً: computePayroll ترجع مع كل صف مصفوفة details فيها
@@ -39,7 +39,7 @@ function slimRow(r) {
     salary: r.salary, dayRate: +r.dayRate.toFixed(2), hourRate: +r.hourRate.toFixed(2),
     workDays: r.workDays, presentDays: r.presentDays, lateDays: r.lateDays,
     absentDays: r.absentDays, unpaidDays: r.unpaidDays, paidLeaveDays: r.paidLeaveDays,
-    missingOut: r.missingOut,
+    missingOut: r.missingOut, missingIn: r.missingIn, dedMin: r.dedMin,
     lateMin: r.lateMin, earlyMin: r.earlyMin, gapMin: r.gapMin || 0, exemptMin: r.exemptMin,
     missingPunchPenaltyMin: r.missingPunchPenaltyMin || 0,
     reqH: +r.reqH.toFixed(2), workH: +r.workH.toFixed(2),
@@ -58,10 +58,10 @@ export async function approveRun(cyc, rows, config = payrollConfig()) {
     absentDays: a.absentDays + r.absentDays, lateMin: a.lateMin + r.lateMin,
     earlyMin: a.earlyMin + r.earlyMin, gapMin: a.gapMin + (r.gapMin || 0),
     missingPunchPenaltyMin: a.missingPunchPenaltyMin + (r.missingPunchPenaltyMin || 0),
-    missingOut: a.missingOut + r.missingOut,
+    missingOut: a.missingOut + r.missingOut, missingIn: a.missingIn + r.missingIn,
     headcount: a.headcount + 1
   }), { salary: 0, total: 0, net: 0, absentDays: 0, lateMin: 0, earlyMin: 0,
-    gapMin: 0, missingPunchPenaltyMin: 0, missingOut: 0, headcount: 0 });
+    gapMin: 0, missingPunchPenaltyMin: 0, missingOut: 0, missingIn: 0, headcount: 0 });
 
   await setDoc(doc(db, 'payrollRuns', cyc.key), {
     cycleKey: cyc.key,
@@ -71,12 +71,15 @@ export async function approveRun(cyc, rows, config = payrollConfig()) {
     approvedAt: serverTimestamp(),
     rows: slim,
     totals,
-    config
+    config: { ...config, rulesVersion: PAYROLL_RULES_VERSION }
   });
   await logAction('اعتماد مسير الرواتب',
     `${cyc.label} — ${totals.headcount} موظفاً · المستحق ${totals.net.toFixed(2)}`);
   return { rows: slim, totals };
 }
+
+/* هل حُسب المسير المعتمد بقواعد اليوم؟ لقطة بلا الحقل أقدم من ترقيم القواعد. */
+export const sameRulesAsRun = (run) => run?.config?.rulesVersion === PAYROLL_RULES_VERSION;
 
 export async function getRun(cycleKey) {
   const snap = await getDoc(doc(db, 'payrollRuns', cycleKey));

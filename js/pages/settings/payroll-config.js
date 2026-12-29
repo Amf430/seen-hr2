@@ -27,7 +27,7 @@ export function render(view) {
     <div class="form-row">
       <div class="field"><label for="pcGrace">سماح التأخير (دقيقة) — لا يُخصم</label>
         <input id="pcGrace" type="number" min="0" max="120" value="${cfg.graceMinutes || 0}">
-        <div class="help">يُطرح من دقائق التأخير قبل حساب الخصم.</div></div>
+        <div class="help">يُطرح من دقائق التأخير قبل حساب الخصم، ومن وصل خلاله يظهر «حاضر» في السجلات.</div></div>
       <div class="field"><label>معاينة</label>
         <div class="preview-box" id="pcPreview"></div></div>
     </div>
@@ -82,6 +82,9 @@ export function render(view) {
       <div class="detail-line"><span class="k">إجازة بدون راتب</span><span class="v">خصم يوم كامل</span></div>
       <div class="detail-line"><span class="k">استئذان معتمد</span><span class="v">معفى من الخصم</span></div>
       <div class="detail-line"><span class="k">نسيان بصمة الانصراف</span><span class="v">تُحتسب ساعات الوردية ناقص التأخير</span></div>
+      <div class="detail-line"><span class="k">نسيان بصمة الدخول</span><span class="v">تُحتسب ساعات الوردية ناقص الخروج المبكر</span></div>
+      <div class="detail-line"><span class="k">أقصى خصم لليوم الواحد</span><span class="v">قيمة يوم كامل</span></div>
+      <div class="detail-line"><span class="k">اليوم الجاري</span><span class="v">لا يُحسب قبل نهاية ورديته</span></div>
       <div class="detail-line"><span class="k">مصدر الحضور</span><span class="v">${payrollSourceLabel(cfg)}</span></div>
     </div>`;
   view.appendChild(rc);

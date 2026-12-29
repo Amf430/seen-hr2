@@ -27,7 +27,8 @@
 import { setSettings } from '../../js/lib/state.js';
 import { cycleOf, ymd } from '../../js/lib/dates.js';
 import { hm } from '../../js/lib/format.js';
-import { computePayroll, isUnpaidLeave, payrollConfig } from '../../js/lib/payroll.js';
+import { computePayroll, isUnpaidLeave, payrollConfig, PAYROLL_RULES_VERSION } from '../../js/lib/payroll.js';
+import { sameRulesAsRun } from '../../js/lib/payroll-runs.js';
 import { buildDailyStatus, sessionsOf, workedSecs, lastOutOf, dayBounds } from '../../js/lib/attendance.js';
 import { attendanceExport, attendanceReportExport, payrollExport, teamPerfExport } from '../../js/lib/excel.js';
 import { teamSummaryOf, teamExportRows } from '../../js/lib/team-stats.js';
@@ -580,6 +581,8 @@ const featureDay = (record, permissions=[]) => buildDailyStatus(CYC, [EMP], perm
     actual:'183:00', effective:'183:30', gap:30
   }, (() => { const x=pay['مسير الرواتب'][0]; return { actual:x['ساعات فعلية'],
     effective:x['ساعات محتسبة بعد الاستئذانات'], gap:x['دقائق نقص أثناء الوردية'] }; })());
+  eq('أيام بلا بصمة دخول آخر عمود في ملخص المسير', 'أيام بلا بصمة دخول',
+    Object.keys(pay['مسير الرواتب'][0]).at(-1));
   const detail=pay['تفصيل الأيام'].find((x)=>x['التاريخ']===D);
   eq('Excel التفصيلي يحمل فترة Mid والائتمان والنقص',
      { interval:'12:00–12:30', credit:30, gap:30 }, {
@@ -894,19 +897,33 @@ group('٣-هـ. خصم إداري موثّق للبصمة الناقصة');
   eq('Reverse append-only يلغي الأثر المالي', 0,
     computePayroll(CYC,[EMP],[],reversed,{config})[0].missingPunchPenaltyMin);
 
-  /* قرار ٢٠٢٦-١٢-٠٣: بصمة جهاز وحيدة بعد إغلاق النافذة (١٢:٠٠ لوردية ٨–١٦).
-     الجسر يحفظها «دخولاً»، والمسير بلا خصم إداري يبقى كما كان حرفياً. */
+  /* بصمة جهاز وحيدة بعد إغلاق النافذة (١٢:٠٠ لوردية ٨–١٦). الجسر يحفظها
+     «دخولاً»، والمسير يقرؤها خروجاً مثل السجلات (قرار ٢٠٢٦-١٢-٢٩). */
   const lone={employeeUid:'e1',employeeName:'سالم',date:D,
     sessions:[{in:at(D,'16:00'),out:null,source:'device'}]};
   const loneRaw=fullMonth({[D]:lone});
   const lonePay=computePayroll(CYC,[EMP],[],
     adjustedPayrollAttendance([EMP],config,loneRaw,[],[]),{config})[0];
-  eq('بصمة بعد الإغلاق بلا خصم إداري: المسير كما كان حرفياً', [480,0],
-    [lonePay.lateMin,lonePay.missingPunchPenaltyMin]);
+  eq('بصمة بعد الإغلاق بلا خصم إداري: نسيان دخول بلا خصم، لا تأخير يوم كامل', [0,0,1,0,0],
+    [lonePay.lateMin,lonePay.missingPunchPenaltyMin,lonePay.missingIn,lonePay.missingOut,lonePay.total]);
   const lonePen=computePayroll(CYC,[EMP],[],
     adjustedPayrollAttendance([EMP],config,loneRaw,[],[penaltyAdj('in',60)]),{config})[0];
   eq('بصمة بعد الإغلاق + خصم ساعة: الخصم المعتمد وحده بلا تأخير مستنتج', [0,60,37.5],
     [lonePen.lateMin,lonePen.missingPunchPenaltyMin,+lonePen.dedHours.toFixed(2)]);
+
+  const loneOutPen=computePayroll(CYC,[EMP],[],
+    adjustedPayrollAttendance([EMP],config,loneRaw,[],[penaltyAdj('out',60)]),{config})[0];
+  eq('وخصم سُجّل قديماً على «نسيان خروج» لنفس اليوم يبقى نافذاً', [60,37.5],
+    [loneOutPen.missingPunchPenaltyMin,+loneOutPen.dedHours.toFixed(2)]);
+
+  /* الأدمن يصحّح دخول يوم البصمة الوحيدة: بصمة ١٦:٠٠ تبقى خروجه */
+  const fixIn={ id:'fix-in', employeeUid:'e1', date:D, coll:'zkAttendance', sessionIdx:1, field:'in',
+    value:at(D,'08:00'), reason:'نسي بصمة الدخول', at:{toMillis:()=>3} };
+  const fixed=adjustedPayrollAttendance([EMP],config,loneRaw,[],[fixIn]);
+  const fixedPay=computePayroll(CYC,[EMP],[],fixed,{config})[0];
+  const fixedDay=buildDailyStatus(CYC,[EMP],[],fixed).find((r)=>r.dateStr===D);
+  eq('تصحيح دخول يوم البصمة الوحيدة = يوم كامل بلا نواقص', ['present','08:00','16:00',0,0],
+    [fixedDay.cls,hm(fixedDay.firstIn),hm(fixedDay.lastOut),fixedPay.missingIn,fixedPay.total]);
 
   const penaltyDay=buildDailyStatus(CYC,[EMP],[],prepared2).find((r)=>r.dateStr===D);
   const penaltyReport=attendanceReportRows([penaltyDay])[0];
@@ -990,6 +1007,80 @@ group('٥. حدود المسير');
   settings();
 }
 
+/* ══════════════════ ٥-ب. سقف اليوم والبصمة الوحيدة (قرار ٢٠٢٦-١٢-٢٩) ══════════════════ */
+group('٥-ب. خصم اليوم لا يزيد عن يوم');
+{
+  /* وردية الشركة الفعلية ٩ ساعات، وقيمة اليوم ٨: هنا كان الخصم يتجاوز اليوم */
+  const NINE = Object.fromEntries([0,1,2,3,4,5,6].map((d) =>
+    [d, d > 4 ? { type:'off', start:'', end:'' } : { type:'morning', start:'09:00', end:'18:00' }]));
+  settings({ shifts: NINE });
+  const D='2026-06-01';
+  const nine = (day) => { const recs = [];
+    for (let d = new Date(CYC.start); d <= CYC.end; d.setDate(d.getDate()+1)) {
+      const ds = ymd(d); if (d.getDay() > 4) continue;
+      if (ds === D) { if (day) recs.push(day); } else recs.push(rec(ds,'09:00','18:00'));
+    } return recs; };
+  const dayOf = (r) => r.details.find((x) => x.dateStr === D);
+
+  const absent = runPayroll(nine(null));
+  eq('يوم غياب = ٣٠٠', 300, absent.total);
+
+  const out = runPayroll(nine(rec(D,'18:05',null)));
+  eq('بصمة ١٨:٠٥ لوحدها: نسيان دخول بلا خصم (كان ٣٣٧٫٥)', [0,1,0,'نسيان بصمة الحضور'],
+    [out.total,out.missingIn,out.missingOut,dayOf(out).status]);
+  const early = runPayroll(nine(rec(D,'17:00',null)));
+  eq('بصمة ١٧:٠٠ لوحدها: يُخصم الخروج المبكر وحده', [60,37.5], [early.earlyMin,early.total]);
+
+  const lateDay = runPayroll(nine(rec(D,'17:30','18:00')));
+  eq('تأخير ٥١٠ دقائق: الدقائق تبقى كما وقعت والخصم يوم واحد', [510,480,300,300],
+    [lateDay.lateMin,lateDay.dedMin,lateDay.total,dayOf(lateDay).ded]);
+  eq('والتفصيل يقول إن الخصم وقف عند السقف', true,
+    dayOf(lateDay).note.includes('وقف عند قيمة يوم كامل'));
+  const evening = runPayroll(nine(rec(D,'18:18','22:27')));
+  eq('بصمتان بعد الوردية: متأخر بخصم يوم، لا يوم بلا دخول', [0,'متأخر',true],
+    [evening.missingIn,dayOf(evening).status,evening.total > 0 && evening.total <= 300]);
+  const twice = runPayroll(nine(rec(D,'09:00','09:02')));
+  eq('بصمة مكرّرة الصباح: نسيان خروج لا خروج مبكر', [1,0,0],
+    [twice.missingOut,twice.earlyMin,twice.total]);
+  const short = runPayroll(nine(rec(D,'09:30','17:00')));
+  eq('يوم تحت السقف لا يتغيّر: ٣٠ تأخير + ٦٠ خروج مبكر', [90,56.25,''],
+    [short.dedMin,short.total,dayOf(short).note]);
+
+  /* السقف يشمل الخصم الإداري */
+  const penalized = { ...rec(D,'16:00',null), __penaltyAdjustments:[{ id:'p', adjustmentType:'missingPunchPenalty',
+    employeeUid:'e1', date:D, coll:'zkAttendance', sessionIdx:0, field:'in', action:'apply',
+    penaltyMinutes:180, at:{ toMillis:()=>1 } }] };
+  const pen = runPayroll(nine(penalized));
+  eq('خروج مبكر ساعتين + خصم ٣ ساعات = ٥ ساعات', [120,180,300,187.5],
+    [pen.earlyMin,pen.missingPunchPenaltyMin,pen.dedMin,pen.total]);
+
+  /* ── اليوم الجاري ── */
+  const at8 = at(D,'08:00'), at18 = at(D,'18:00');
+  const pay = (now, recs = []) => computePayroll(CYC,[EMP],[],recs,{ now })[0];
+  eq('قبل بداية الدوام لا يُحسب اليوم في المسير', 1, pay(at18).absentDays - pay(at8).absentDays);
+  eq('وأثناء الدوام لا يُحسب', pay(at8).workDays, pay(at(D,'17:59')).workDays);
+  const status = (now, recs = []) =>
+    buildDailyStatus(CYC,[EMP],[],recs,{ now }).find((x) => x.dateStr === D);
+  eq('وفي السجلات «لم يسجّل بعد» بلا صنف', ['لم يسجّل بعد','',true],
+    [status(at8).status,status(at8).cls,status(at8).pending]);
+  eq('ولا يدخل نسبة الحضور', 0, attendanceMetrics([status(at8)]).eligibleDays);
+  eq('وعند نهاية الوردية «غائب»', ['غائب','absent',false],
+    [status(at18).status,status(at18).cls,status(at18).pending]);
+  eq('ومن بصم أثناء الدوام يظهر حاضراً فوراً', 'present',
+    status(at(D,'10:00'),[rec(D,'09:00',null)]).cls);
+
+  /* كل أيام الأسبوع بوردية لا تنتهي قبل منتصف الليل: اليوم الحقيقي دائماً جارٍ */
+  settings({ shifts: Object.fromEntries([0,1,2,3,4,5,6].map((d) =>
+    [d, { type:'morning', start:'00:00', end:'23:59' }])) });
+  eq('لوحة اليوم تبقى تعدّ من لم يسجّل بعد', [1,1,0],
+    (() => { const x = todayAttendance([EMP],[],[]); return [x.expected,x.absent,x.checkedIn]; })());
+  settings();
+
+  eq('مسير اعتُمد بقواعد أقدم لا يُقارن بحساب اليوم', [false,true],
+    [sameRulesAsRun({ config:{ graceMinutes:15 } }),
+     sameRulesAsRun({ config:{ rulesVersion:PAYROLL_RULES_VERSION } })]);
+}
+
 /* ══════════════════ ٦. الحالة اليومية ══════════════════ */
 group('٦. الحالة اليومية — حاضر/متأخر/غائب/إجازة');
 const CYC2 = cycleOf('2026-06-10');
@@ -1004,9 +1095,14 @@ const statusOf = (recs, reqs=[]) => {
      { status:m['2026-06-01'].status, cls:m['2026-06-01'].cls });
 }
 {
-  /* ⚠️ LATE_GRACE_MIN = ١٥ — ٠٨:١٠ ما زال حاضراً */
+  /* سماح ١٥ دقيقة من إعدادات الرواتب نفسها — ٠٨:١٠ ما زال حاضراً */
+  settings({ payroll: { hoursPerDay:8, daysPerMonth:30, graceMinutes:15 } });
   const m = statusOf([rec('2026-06-01','08:10','16:00')]);
-  eq('١٠ دقائق داخل سماح التقرير = حاضر', 'present', m['2026-06-01'].cls);
+  eq('١٠ دقائق داخل السماح = حاضر', 'present', m['2026-06-01'].cls);
+  settings();
+  eq('والسماح صفر في الإعدادات = متأخر في السجلات أيضاً', ['late', 10],
+     (() => { const x = statusOf([rec('2026-06-01','08:10','16:00')])['2026-06-01'];
+       return [x.cls, x.lateMin]; })());
 }
 {
   const m = statusOf([rec('2026-06-01','08:30','16:00')]);

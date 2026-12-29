@@ -8,7 +8,7 @@ import {
   applyAllAttendanceAdjustments, adjustedPayrollAttendance, adjustedUnifiedAttendance,
   missingPunchPenaltyState, penaltyTarget, validMissingPunchPenalty
 } from '../js/lib/attendance-pipeline.js';
-import { payrollRowsForView, payrollRowForEmployee } from '../js/lib/payroll-view.js';
+import { payrollRowsForView, payrollRowForEmployee, payrollTotals } from '../js/lib/payroll-view.js';
 import { readFileSync } from 'node:fs';
 
 let pass = 0, fail = 0;
@@ -447,6 +447,17 @@ eq('هوية العرض من Snapshot لا من بروفايل عُدّل لاح
 eq('بروفايل الموظف يجد صف Snapshot عبر previousUid ولا يعيد الحساب', 8700,
    payrollRowForEmployee({ ...frozenRun, rows: [{ ...frozenRun.rows[0], uid: 'oldUid' }] },
      freshChanged[0], users[0]).net);
+
+eq('أيام «بلا بصمة دخول» تُجمع، ولقطة أقدم بلا الحقل = صفر', [3, 0],
+   [payrollTotals([{ missingIn: 1 }, { missingIn: 2 }]).missingIn,
+    payrollTotals(payrollRowsForView(frozenRun, [], users)).missingIn]);
+{
+  const lateIn = rec('newUid', 'device', [{ in: at('14:02'), out: null }]);
+  const mobileIn = rec('newUid', 'mobile', [{ in: at('14:00'), out: null, inAdjusted: true }]);
+  eq('وسم الدخول المصحَّح يبقى بعد دمج المصدرين', true,
+     mergeAttendanceSources(users, [{ coll: 'zkAttendance', records: [lateIn] },
+       { coll: 'attendance', records: [mobileIn] }])[0].sessions[0].inAdjusted);
+}
 
 console.log('\n\x1b[1m═══ خانة تصحيح الدخول المنسي (قرار ٢٠٢٦-١٢-٠٣) ═══\x1b[0m');
 {

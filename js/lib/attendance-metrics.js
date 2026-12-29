@@ -93,6 +93,50 @@ export function noValidCheckIn(sessions, closesAt) {
   return !!first && first > closesAt;
 }
 
+/* كل بصمات اليوم داخل هذه الدقائق = بصمة واحدة: الموظف كرّرها، أو بصم على
+   الجهاز والجوال معاً. في دورة ديسمبر ٢٠٢٦ كان أطول تكرار ٣٫٧ دقيقة، وأقصر
+   فترة عمل حقيقية ٨٢. */
+export const LONE_PUNCH_SPAN_MIN = 10;
+
+/* ═══ قراءة يوم الموظف — القرار الوحيد للسجلات والمسير معاً ═══
+
+   يقرّر أي بصمات اليوم دخول وأيها خروج، ثم يعطي الحدّين من dayBounds.
+
+   ⚠️ قرار المالك: «البصمة الوحيدة بعد وقت الدخول تنحسب خروج مع نسيان بصمة
+   الدخول». كانت مربوطة بقفل التسجيل وحده، والقفل المحفوظ ٢٠:٠٠ — فمن نسي
+   الدخول وبصم ١٨:٠٥ قُرئ «دخل ١٨:٠٥» وخُصم عليه أكثر من يوم غياب كامل.
+
+   اليوم بلا دخول في حالتين:
+     • بصمة وحيدة بعد حدّ السياسة، والوردية انتهت. أثناء الوردية قد يكون وصل
+       متأخراً وما زال يعمل، فلا نحكم قبل نهايتها.
+     • أول بصمة بعد قفل التسجيل (قرار ٢٠٢٦-١٢-٠٣، انظر noValidCheckIn).
+
+   ⚠️ الحالة الأولى للبصمة الوحيدة فقط. من بصم ١٨:١٨ ثم ٢٢:٢٧ له دخول وخروج
+   معروفان، وقراءته بلا دخول تمسح تأخيره كله (وقعت مرتين في ديسمبر ٢٠٢٦).
+
+   ⚠️ دخول صحّحه الأدمن يبقى دخولاً مهما كان وقته. بلا هذا الشرط يصحّح دخول من
+   وصل ٢ الظهر، فتقرؤه القاعدة خروجاً ويختفي تصحيحه بصمت.
+
+   ⚠️ `strictWindow: false` يوقف الحالة الثانية، ويمرّرها المسير حين لا يوجد
+   خصم معتمد: من وصل بعد القفل وله بصمة خروج داوم جزءاً معروفاً من يومه، وقراءته
+   بلا دخول تُسقط تأخيره كله من الخصم. */
+export function readDay(sessions, { missedCheckIn = false, gate = null,
+  now = new Date(), strictWindow = true } = {}) {
+  const times = [];
+  for (const s of sessions || []) {
+    for (const t of [tsToDate(s?.in), tsToDate(s?.out)]) if (t) times.push(t.getTime());
+  }
+  const first = Math.min(...times), last = Math.max(...times);
+  const lone = times.length > 0 && last - first <= LONE_PUNCH_SPAN_MIN * 60000;
+  const confirmedIn = (sessions || []).some((s) => s?.inAdjusted === true && tsToDate(s.in));
+  const noValidIn = times.length > 0 && !!gate && !confirmedIn && (
+    (lone && now >= gate.shiftEnd && first > gate.policyClosesAt.getTime())
+    || (strictWindow && noValidCheckIn(sessions, gate.closesAt)));
+
+  const day = dayBounds(sessions, { missedCheckIn, noValidIn });
+  return lone && day.firstIn ? { ...day, lastOut: null, spanSecs: 0 } : day;
+}
+
 const isFullDayExcused = (r) => r?.cls === 'leave' || r?.fullDayExcused === true;
 const hasEvidence = (r) => {
   if (!r) return false;
