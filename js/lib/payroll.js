@@ -36,7 +36,9 @@ export function payrollConfig() {
 export function isUnpaidLeave(leave) {
   const lt = (getSettings().leaveTypes || []).find((t) => t.id === (leave.leaveTypeId || leave.category));
   if (lt && lt.unpaid !== undefined) return !!lt.unpaid;
-  return /بدون\s*راتب/.test(leave.categoryLabel || '');
+  /* ⚠️ اسم النوع من الإعدادات قبل الاسم المكتوب على الطلب: الثاني يرسله جهاز
+     الموظف، فإجازة بدون راتب مكتوب عليها «سنوية» كانت تُصرف مدفوعة. */
+  return /بدون\s*راتب/.test((lt && lt.label) || leave.categoryLabel || '');
 }
 
 export function computePayroll(cyc, users, requests, recs, opts = {}) {

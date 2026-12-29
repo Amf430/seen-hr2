@@ -18,6 +18,12 @@ export const STATUS_AR = {
   cancelled: 'ملغي'
 };
 
+export const REQUEST_TYPE_AR = {
+  permission:    'استئذان',
+  leave:         'إجازة',
+  attendanceFix: 'تصحيح بصمة'
+};
+
 /* تاريخ بصيغة YYYY-MM-DD حسب التوقيت المحلي */
 export function ymd(d) {
   return d.getFullYear() + '-' +

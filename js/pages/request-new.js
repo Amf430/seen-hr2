@@ -1,7 +1,8 @@
 import { el, esc, toast } from '../lib/dom.js';
-import { getSettings, getMe } from '../lib/state.js';
+import { getSettings, getMe, getRequests } from '../lib/state.js';
 import { workingDaysBetween } from '../lib/shifts.js';
-import { submitRequest, permOldestDate, permWindowOpen, PERM_BACKDATE_DAYS } from '../lib/requests.js';
+import { submitRequest, permOldestDate, permWindowOpen, PERM_BACKDATE_DAYS, leaveClashText } from '../lib/requests.js';
+import { overlappingLeaves } from '../lib/leave-balance.js';
 import { ymdKsa } from '../lib/dates.js';
 import { go } from '../lib/nav.js';
 import { card, empty } from '../lib/ui.js';
@@ -150,9 +151,10 @@ function leaveForm() {
     const s = f.querySelector('#lfStart').value, e = f.querySelector('#lfEnd').value;
     if (!s || !e) { f.querySelector('#lfDays').textContent = ''; return; }
     const w = workingDaysBetween(s, e, myDept());
-    f.querySelector('#lfDays').textContent =
-      `المدة: ${w.days} يوم عمل` + (w.off ? ` (تم استثناء ${w.off} يوم راحة وعطلة رسمية)` : '');
-
+    const [clash] = overlappingLeaves({ startDate: s, endDate: e }, getRequests(), getMe());
+    f.querySelector('#lfDays').classList.toggle('text-red', !!clash);
+    f.querySelector('#lfDays').textContent = clash ? leaveClashText(clash)
+      : `المدة: ${w.days} يوم عمل` + (w.off ? ` (تم استثناء ${w.off} يوم راحة وعطلة رسمية)` : '');
   };
   f.querySelector('#lfStart').onchange = upd;
   f.querySelector('#lfEnd').onchange = upd;

@@ -5,10 +5,12 @@
 import { el, esc, extLink, toast } from '../lib/dom.js';
 import { avatar, button } from '../lib/ui.js';
 import { fmtDate, fmtDT } from '../lib/format.js';
-import { STATUS_AR } from '../lib/dates.js';
-import { canApproveType } from '../lib/perms.js';
-import { openReject, openRevoke, openWithdraw } from './review-modals.js';
-import { approve, hasChain, chainStep, ownsCurrentStep, chainRoleAr } from '../lib/requests.js';
+import { STATUS_AR, REQUEST_TYPE_AR } from '../lib/dates.js';
+import { canApproveType, canRevoke } from '../lib/perms.js';
+import { openApprove, openReject, openRevoke, openWithdraw } from './review-modals.js';
+import { getSettings } from '../lib/state.js';
+import { requestLabelOf } from '../lib/leave-balance.js';
+import { hasChain, chainStep, ownsCurrentStep, chainRoleAr } from '../lib/requests.js';
 
 const permissionPeriod = (r) => r.startTime && r.endTime
   ? `${r.startTime}–${r.endTime}`
@@ -21,7 +23,7 @@ export function requestCard(r, forAdmin) {
   c.appendChild(el('div', 'row-between', `
     <div>
       <div class="request-card__title">
-        ${isPerm ? 'استئذان' : 'إجازة'} — ${esc(r.categoryLabel)}
+        ${REQUEST_TYPE_AR[r.type]} — ${esc(r.categoryLabel)}
       </div>
       <div class="request-card__sub">
         ${forAdmin ? esc(r.employeeName) + ' · ' : ''}${esc(r.department || '')}
@@ -40,6 +42,10 @@ export function requestCard(r, forAdmin) {
       <div class="detail-line"><span class="k">التاريخ</span><span class="v">${fmtDate(r.date)}</span></div>
       <div class="detail-line"><span class="k">الفترة</span><span class="v num">${esc(permissionPeriod(r))}</span></div>
       <div class="detail-line"><span class="k">السبب</span><span class="v">${esc(r.reasonLabel || '—')}</span></div>
+    ` : r.type === 'attendanceFix' ? `
+      <div class="detail-line"><span class="k">التاريخ</span><span class="v">${fmtDate(r.date)}</span></div>
+      <div class="detail-line"><span class="k">الوقت الصحيح</span><span class="v num">${esc(r.claimedTime || '—')}</span></div>
+      <div class="detail-line"><span class="k">السبب</span><span class="v">${esc(r.reason || '—')}</span></div>
     ` : `
       <div class="detail-line"><span class="k">من تاريخ</span><span class="v">${fmtDate(r.startDate)}</span></div>
       <div class="detail-line"><span class="k">إلى تاريخ</span><span class="v">${fmtDate(r.endDate)}</span></div>
@@ -90,12 +96,13 @@ export function requestCard(r, forAdmin) {
       if (ok.disabled) return;
       ok.disabled = true; no.disabled = true;
       ok.textContent = '… جارٍ التنفيذ';
-      try { await approve(r); }
-      catch (e) { ok.disabled = false; no.disabled = false; ok.textContent = 'موافقة'; }
+      const restore = () => { ok.disabled = false; no.disabled = false; ok.textContent = 'موافقة'; };
+      try { if (!await openApprove(r)) restore(); }
+      catch (e) { restore(); }
     };
     bar.append(ok, no);
     c.appendChild(bar);
-  } else if (mayApprove && r.status === 'approved') {
+  } else if (forAdmin && canRevoke(r)) {
     const revoke = el('button', 'btn sm danger', 'إلغاء الموافقة');
     revoke.onclick = () => openRevoke(r);
     bar.append(revoke);
@@ -123,21 +130,26 @@ export function requestCard(r, forAdmin) {
 export function approvalRow(r, onDone) {
   const row = el('div', 'approw');
   const who = r.employeeName || '—';
-  const when = r.type === 'permission'
-    ? fmtDate(r.date)
-    : `${fmtDate(r.startDate)} ← ${fmtDate(r.endDate)}`;
-  const dur = r.type === 'permission' ? `استئذان ${permissionPeriod(r)}` : `${r.days || 1} يوم`;
+  const when = r.type === 'leave'
+    ? `${fmtDate(r.startDate)} ← ${fmtDate(r.endDate)}`
+    : fmtDate(r.date);
+  const dur = r.type === 'leave' ? `${r.days || 1} يوم`
+    : r.type === 'attendanceFix' ? `تصحيح بصمة ${r.claimedTime || ''}`
+    : `استئذان ${permissionPeriod(r)}`;
 
   row.appendChild(avatar(who, 34));
   const body = el('div', 'approw__body',
     `<b class="approw__name">${esc(who)}</b>` +
-    `<span class="approw__meta">${esc(r.categoryLabel || '')} · ${esc(dur)} · ${esc(when)}</span>`);
+    `<span class="approw__meta">${esc(requestLabelOf(r, getSettings().leaveTypes))} · ${esc(dur)} · ${esc(when)}</span>`);
   row.appendChild(body);
 
   const acts = el('div', 'approw__acts');
   const ok = button('', 'iconbtn iconbtn--ok', async () => {
     ok.disabled = no.disabled = true;
-    try { await approve(r); toast('تمت الموافقة'); onDone?.(); }
+    try {
+      if (await openApprove(r)) onDone?.();
+      else ok.disabled = no.disabled = false;
+    }
     catch (e) { console.error(e); toast('تعذّر تنفيذ الموافقة', 'err'); ok.disabled = no.disabled = false; }
   }, 'check');
   ok.setAttribute('aria-label', `الموافقة على طلب ${who}`);
