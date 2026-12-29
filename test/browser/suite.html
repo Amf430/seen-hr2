@@ -149,6 +149,21 @@ settings();
   eq('وتستعمل الخروج الأحدث بلا جمع ساعات المصدرين', 8.25, +(day.secs / 3600).toFixed(2));
 }
 
+/* خروج حفظه المصدر الآخر «دخول» يكمل اليوم في التقرير والمسير معاً. */
+{
+  const zk = [{ employeeUid:'e1', date:'2026-06-01', sessions:[{ in:at('2026-06-01','16:00'), out:null }] }];
+  const web = [{ employeeUid:'e1', date:'2026-06-01', sessions:[{ in:at('2026-06-01','08:00'), out:null }] }];
+  const merged = mergeAttendanceSources([EMP], [
+    { coll:'zkAttendance', records:zk }, { coll:'attendance', records:web }
+  ])[0];
+  const recs = fullMonth({ '2026-06-01': merged });
+  const day = buildDailyStatus(CYC, [EMP], [], recs).find((r) => r.dateStr === '2026-06-01');
+  eq('دخول جوال وخروج جهاز = يوم حاضر لا «نسيان خروج»', ['present', '16:00'],
+     [day.cls, day.lastOut?.toTimeString().slice(0,5)]);
+  const pay = computePayroll(CYC, [EMP], [], recs)[0];
+  eq('والمسير بالمصدرين لا يعدّه بصمة ناقصة ولا يخصم', [0, 0], [pay.missingOut, pay.total]);
+}
+
 /* تكامل Widget «داخل العمل الآن» مع السجل الموحد. */
 {
   const today = ymd(new Date());
