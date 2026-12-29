@@ -14,6 +14,7 @@ const VALID_COLLS = new Set(['attendance', 'zkAttendance']);
 const VALID_PENALTY_MINUTES = new Set([60, 120, 180]);
 
 export const MISSING_PUNCH_ADJUSTMENT = 'missingPunchPenalty';
+export const TIME_CORRECTION_REVERSAL = 'timeCorrectionReversal';
 
 const adjustmentTypeOf = (a) => a?.adjustmentType || 'timeCorrection';
 
@@ -44,6 +45,21 @@ export function validAttendanceAdjustment(a, coll = '') {
   /* غياب adjustmentType هو عقد التصحيح التاريخي نفسه، بلا Migration. */
   return adjustmentTypeOf(a) === 'timeCorrection' && a.adjustmentType == null
     && !!tsToDate(a.value);
+}
+
+/* القيد العكسي يحمل معرّف التصحيح الذي يُبطله. الأصل يبقى في السجل ولا
+   يُطبَّق، فيعود اليوم إلى بصماته كما سُجّلت.
+
+   ⚠️ يُسقَط الأصل قبل أي تطبيق لا بعده: تصحيح مُلغى ليوم بلا سجل كان
+   سيُنشئ يوم حضور فارغاً. */
+export const reversalIdOf = (adjustmentId) => `${adjustmentId}_reversal`;
+
+function withoutReversed(adjustments, coll) {
+  const rows = adjustments || [];
+  const reversed = new Set(rows
+    .filter((a) => adjustmentTypeOf(a) === TIME_CORRECTION_REVERSAL && commonAdjustmentOk(a, coll))
+    .map((a) => a.reversesId));
+  return reversed.size ? rows.filter((a) => !reversed.has(a?.id)) : rows;
 }
 
 const adjustmentTime = (a) => {
@@ -109,7 +125,7 @@ const validForRecord = (a, rec, coll) => validAttendanceAdjustment(a, coll)
 /* ⚠️ نسخة جديدة دائماً عند التطبيق: سجلات fetchAttendance مشتركة بين
    الشاشات، وتعديلها في مكانها يسرّب التصحيح إلى مستهلك لم يطلبه. */
 export function applyAttendanceAdjustments(rec, adjustments, coll = '') {
-  const mine = (adjustments || [])
+  const mine = withoutReversed(adjustments, coll)
     .filter((a) => validForRecord(a, rec, coll))
     .sort(compareAdjustments);
   if (!mine.length) return rec;
@@ -147,7 +163,8 @@ export function applyAttendanceAdjustments(rec, adjustments, coll = '') {
    أو المرفوض لا ينشئ شيئاً. ولا ينشأ يوم ثانٍ إن كان الأصل موجوداً. */
 export function applyAllAttendanceAdjustments(recs, adjustments, coll = '') {
   const source = recs || [];
-  const valid = (adjustments || []).filter((a) => validAttendanceAdjustment(a, coll));
+  const valid = withoutReversed(adjustments, coll)
+    .filter((a) => validAttendanceAdjustment(a, coll));
   if (!valid.length) return source;
 
   /* قيد الخصم لا ينشئ سجل حضور من العدم؛ لا يحمل timestamp أصلاً. */

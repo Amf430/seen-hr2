@@ -21,6 +21,8 @@
    ترفٌ في وحدة تقرّر أرصدة الناس.
    ═══════════════════════════════════════════════════════════════════════════ */
 
+import { requestBelongsToEmployee } from './permission-link.js';
+
 /* ⚠️ التقريب لأقرب نصف يوم **لأسفل**.
    لأعلى يمنح يوماً لم يُستحقّ بعد؛ وبلا تقريب يرى الموظف ١٢٫٢٤٩٩٩٩ على
    شاشته. النصف هو أصغر وحدة إجازة يتعامل بها الناس فعلاً. */
@@ -148,6 +150,76 @@ export function leaveBalanceOf(user, type, asOf = new Date(), pendingRequests = 
     derived: pol.derived,
     nextAccrualYmd, nextAccrualDays
   };
+}
+
+/* ═══ أثر الاعتماد والإلغاء على الرصيد ═══
+
+   الدالتان تحسبان ولا تكتبان: requests.js تأخذ الناتج وتكتبه في معاملة
+   الاعتماد نفسها.
+
+   ⚠️ هل تنخصم الإجازة يُقرأ من نوعها في الإعدادات لا من `deduct` على الطلب.
+   الطلب يكتبه جهاز الموظف، فكانت إجازة سنوية بـ deduct:false تُعتمد ولا
+   ينقص من رصيده شيء. */
+export const leaveTypeOf = (request, leaveTypes) =>
+  (leaveTypes || []).find((t) => t.id === request.leaveTypeId) || null;
+
+/* الاسم الذي يراه من يعتمد. ⚠️ من الإعدادات لا من الطلب: به يُحسم الخصم
+   والراتب، والاسم المكتوب على الطلب يرسله جهاز الموظف. */
+export const requestLabelOf = (request, leaveTypes) =>
+  (request.type === 'leave' && leaveTypeOf(request, leaveTypes)?.label) || request.categoryLabel || '';
+
+const daysOf = (request) => Number(request.days) || 0;
+const usedOf = (user, id) => Number((user && user.leaveUsed && user.leaveUsed[id]) || 0);
+const balanceOf = (user, type) => Number(
+  user && user.balances && user.balances[type.id] != null ? user.balances[type.id] : type.balance) || 0;
+
+/* → { request: { deduct, deductedDays }, user: { balances, leaveUsed } | null }
+
+   ⚠️ `deductedDays` ما نزل من `balances` فعلاً لا أيام الطلب: الرصيد لا ينزل
+   تحت الصفر، فإجازة ٥ على رصيد ٣ تخصم ٣. وهو الرقم الذي يُرجعه الإلغاء.
+
+   ⚠️ الاتجاه معكوس بين الحقلين: الاعتماد يُنقص المتبقّي في `balances` ويزيد
+   المستهلك في `leaveUsed`. وخلطهما يعطي موظفاً ضعف رصيده أو صفراً.
+   والمستهلك يزيد بأيام الطلب كاملة: الموظف غاب خمسة أيام مهما كان رصيده. */
+export function approvalEffect(user, request, type) {
+  if (!type.deduct) return { request: { deduct: false, deductedDays: 0 }, user: null };
+  const days = daysOf(request), cur = balanceOf(user, type);
+  const taken = user ? Math.min(days, Math.max(0, cur)) : 0;
+  return {
+    request: { deduct: true, deductedDays: taken },
+    user: user && {
+      balances:  { ...(user.balances || {}),  [type.id]: cur - taken },
+      leaveUsed: { ...(user.leaveUsed || {}), [type.id]: usedOf(user, type.id) + days }
+    }
+  };
+}
+
+/* → { balances, leaveUsed } أو null حين لا شيء يُرجَع.
+
+   ⚠️ طلب اعتُمد قبل وجود `deductedDays` لا يُعرف كم خُصم منه، فيُرجَع بأيامه
+   كاملة كما كان. والمستهلك يقف عند الصفر لأن إجازات اعتُمدت قبل وجود
+   `leaveUsed` لم تُضف إليه شيئاً، وطرحها يُنزله تحت الصفر فيزيد الرصيد. */
+export function revocationEffect(user, request, type) {
+  if (!user || !request.deduct || !request.leaveTypeId) return null;
+  const id = request.leaveTypeId, days = daysOf(request);
+  const cur = balanceOf(user, type || { id, balance: 0 });
+  const back = request.deductedDays == null ? days : Number(request.deductedDays) || 0;
+  return {
+    balances:  { ...(user.balances || {}),  [id]: cur + back },
+    leaveUsed: { ...(user.leaveUsed || {}), [id]: Math.max(0, usedOf(user, id) - days) }
+  };
+}
+
+/* ═══ إجازتان لنفس الأيام ═══
+   المعلَّقة تُحسب مع المعتمَدة: طلبان معلَّقان لنفس الأسبوع يُعتمدان معاً
+   فيُخصم الأسبوع مرتين. والمرفوضة والملغاة لا تحجز شيئاً. */
+export function overlappingLeaves(request, requests, employee) {
+  const { startDate, endDate } = request;
+  if (!startDate || !endDate) return [];
+  return (requests || []).filter((r) => r.type === 'leave' && r.id !== request.id
+    && (r.status === 'pending' || r.status === 'approved')
+    && requestBelongsToEmployee(r, employee)
+    && r.startDate <= endDate && r.endDate >= startDate);
 }
 
 /* كل الأنواع الخاصمة لموظف واحد */

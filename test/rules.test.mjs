@@ -594,6 +594,45 @@ await check('CHAIN: leave with no chain field',      true,  () => addDoc(collect
 await check('CHAIN: manager signs step 0',           true,  () => updateDoc(doc(mgr, 'requests/ch1'), { step: 1, approvals: [sign('mgrU', 0)], status: 'pending', reviewedBy: 'فهد', reviewedAt: serverTimestamp() }));
 await check('CHAIN: admin signs the final step',     true,  () => updateDoc(doc(admin, 'requests/ch1'), { step: 2, approvals: [sign('mgrU', 0), sign('adminU', 1)], status: 'approved', reviewedBy: 'المدير', reviewedAt: serverTimestamp() }));
 await check('CHAIN: admin rejects with a reason',    true,  () => updateDoc(doc(admin, 'requests/ch2'), { status: 'rejected', rejectReason: 'الرصيد غير كافٍ', reviewedBy: 'المدير', reviewedAt: serverTimestamp() }));
+
+/* ⚠️ كم انخصم فعلاً: يكتبه الأدمن مع الاعتماد النهائي وحده، ويُرجعه الإلغاء */
+const chSeed = (id, over = {}) => env.withSecurityRulesDisabled((ctx) => setDoc(doc(ctx.firestore(), 'requests/' + id), {
+  employeeUid: 'empU', employeeName: 'سالم', employeeEmpId: '101', department: 'المبيعات',
+  type: 'leave', leaveTypeId: 'annual', deduct: false, days: 5,
+  startDate: '2026-09-01', endDate: '2026-09-05', status: 'pending',
+  reviewedBy: '', reviewedAt: null, rejectReason: '',
+  chain: ['manager', 'admin'], step: 1, approvals: [sign('mgrU', 0)], ...over }));
+const finalSign = (over = {}) => ({ step: 2, approvals: [sign('mgrU', 0), sign('adminU', 1)], status: 'approved',
+  reviewedBy: 'المدير', reviewedAt: serverTimestamp(), rejectReason: '', ...over });
+await chSeed('cd1'); await chSeed('cd2', { step: 0, approvals: [] });
+await chSeed('cd3', { type: 'attendanceFix' });
+await check('DEDUCT: more days than the request',     false, () => updateDoc(doc(admin, 'requests/cd1'), finalSign({ deduct: true, deductedDays: 6 })));
+await check('DEDUCT: negative days',                  false, () => updateDoc(doc(admin, 'requests/cd1'), finalSign({ deduct: true, deductedDays: -1 })));
+await check('DEDUCT: days as a string',               false, () => updateDoc(doc(admin, 'requests/cd1'), finalSign({ deduct: true, deductedDays: '3' })));
+await check('DEDUCT: days on a non-deducted leave',   false, () => updateDoc(doc(admin, 'requests/cd1'), finalSign({ deduct: false, deductedDays: 3 })));
+await check('DEDUCT: rewriting days alongside',       false, () => updateDoc(doc(admin, 'requests/cd1'), finalSign({ deduct: true, deductedDays: 3, days: 9 })));
+await check('DEDUCT: manager writes it mid-chain',    false, () => updateDoc(doc(mgr, 'requests/cd2'), { step: 1, approvals: [sign('mgrU', 0)], status: 'pending', reviewedBy: 'فهد', reviewedAt: serverTimestamp(), deduct: true, deductedDays: 5 }));
+await check('DEDUCT: on a punch-fix request',         false, () => updateDoc(doc(admin, 'requests/cd3'), finalSign({ deduct: true, deductedDays: 1 })));
+await check('DEDUCT: employee pre-fills it',          false, () => addDoc(collection(emp, 'requests'), validLeave({ deductedDays: 365 })));
+await check('DEDUCT: admin records 3 of 5 days',      true,  () => updateDoc(doc(admin, 'requests/cd1'), finalSign({ deduct: true, deductedDays: 3 })));
+
+/* إلغاء موافقة نهائية على طلب بسلسلة — كان مرفوضاً على الأدمن نفسه */
+const undo = (over = {}) => ({ status: 'rejected', rejectReason: 'أُلغيت الإجازة', reviewedBy: 'المدير', reviewedAt: serverTimestamp(), ...over });
+await chSeed('rv1', { status: 'approved', step: 2, deduct: true, deductedDays: 3 });
+await chSeed('rv2', { status: 'approved', step: 2, employeeUid: 'adminU', employeeName: 'المدير' });
+await chSeed('rv3', { status: 'cancelled' });
+await check('REVOKE: manager revokes an approval',    false, () => updateDoc(doc(mgr, 'requests/rv1'), undo({ reviewedBy: 'فهد' })));
+await check('REVOKE: employee revokes own approval',  false, () => updateDoc(doc(emp, 'requests/rv1'), undo({ reviewedBy: 'سالم' })));
+await check('REVOKE: with no reason',                 false, () => updateDoc(doc(admin, 'requests/rv1'), undo({ rejectReason: '' })));
+await check('REVOKE: reason over 500 chars',          false, () => updateDoc(doc(admin, 'requests/rv1'), undo({ rejectReason: 'أ'.repeat(501) })));
+await check('REVOKE: attributed to another name',     false, () => updateDoc(doc(admin, 'requests/rv1'), undo({ reviewedBy: 'فهد' })));
+await check('REVOKE: raising deductedDays with it',   false, () => updateDoc(doc(admin, 'requests/rv1'), undo({ deductedDays: 5 })));
+await check('REVOKE: back to pending',                false, () => updateDoc(doc(admin, 'requests/rv1'), undo({ status: 'pending' })));
+await check('REVOKE: admin revokes own leave',        false, () => updateDoc(doc(admin, 'requests/rv2'), undo()));
+await check('REVOKE: a request the owner withdrew',   false, () => updateDoc(doc(admin, 'requests/rv3'), undo()));
+await check('REVOKE: admin revokes with a reason',    true,  () => updateDoc(doc(admin, 'requests/rv1'), undo()));
+await check('REVOKE: the same approval twice',        false, () => updateDoc(doc(admin, 'requests/rv1'), undo()));
+
 await check('CHAIN: employee submits with a chain',  true,  () => addDoc(collection(emp, 'requests'), validLeave({ chain: ['manager', 'admin'], step: 0, approvals: [] })));
 
 console.log('\n\x1b[1m═══ 6. AUDIT LOG ═══\x1b[0m');
@@ -1314,6 +1353,38 @@ await check('⚠️ admin edits a written adjustment',      false,
   () => updateDoc(doc(admin, 'attendanceAdjustments/fix1'), { reason: 'غيّرت رأيي' }));
 await check('⚠️ admin deletes a written adjustment',    false,
   () => deleteDoc(doc(admin, 'attendanceAdjustments/fix1')));
+
+/* القيد العكسي: يُبطل fix1 بعينه، بنفس اليوم والمصدر والجلسة والطرف */
+await env.withSecurityRulesDisabled((ctx) => setDoc(doc(ctx.firestore(), 'attendanceAdjustments/pen1'), {
+  adjustmentType: 'missingPunchPenalty', employeeUid: 'empU', employeeName: 'سالم', date: ymdKsa(),
+  coll: 'zkAttendance', sessionIdx: 0, field: 'out', action: 'apply', penaltyMinutes: 60, reason: 'خصم',
+  byUid: 'adminU', byName: 'المدير', at: Timestamp.now() }));
+const reversal = (over = {}) => ({
+  adjustmentType: 'timeCorrectionReversal', reversesId: 'fix1',
+  employeeUid: 'empU', employeeName: 'سالم', date: ymdKsa(), coll: 'zkAttendance',
+  sessionIdx: 0, field: 'out', reason: 'إلغاء تصحيح — الوقت غير صحيح',
+  byUid: 'adminU', byName: 'المدير', at: serverTimestamp(), ...over });
+const reverse = (who, over = {}, id = 'fix1_reversal') => () => setDoc(doc(who, 'attendanceAdjustments', id), reversal(over));
+await check('REVERSE: employee reverses own fix',     false, reverse(emp, { byUid: 'empU', byName: 'سالم' }));
+await check('REVERSE: manager reverses a fix',        false, reverse(mgr, { byUid: 'mgrU', byName: 'فهد' }));
+await check('REVERSE: with no reason',                false, reverse(admin, { reason: '' }));
+await check('REVERSE: for another employee',          false, reverse(admin, { employeeUid: 'emp2U' }));
+await check('REVERSE: for another day',               false, reverse(admin, { date: dRel(-1) }));
+await check('REVERSE: for the other punch',           false, reverse(admin, { field: 'in' }));
+await check('REVERSE: for another session',           false, reverse(admin, { sessionIdx: 1 }));
+await check('REVERSE: for the other source',          false, reverse(admin, { coll: 'attendance' }));
+await check('REVERSE: a fix that does not exist',     false, reverse(admin, { reversesId: 'none' }, 'none_reversal'));
+await check('REVERSE: a penalty entry',               false, reverse(admin, { reversesId: 'pen1' }, 'pen1_reversal'));
+await check('REVERSE: under an unrelated id',         false, reverse(admin, {}, 'anything'));
+await check('REVERSE: carrying a time value',         false, reverse(admin, { value: Timestamp.now() }));
+await check('REVERSE: admin reverses the fix',        true,  reverse(admin));
+await check('REVERSE: the same fix twice',            false, reverse(admin));
+await check('REVERSE: the original stays readable',   true,
+  () => getDoc(doc(admin, 'attendanceAdjustments/fix1')));
+await check('REVERSE: employee reads own reversal',   true,
+  () => getDoc(doc(emp, 'attendanceAdjustments/fix1_reversal')));
+await check('REVERSE: admin deletes a reversal',      false,
+  () => deleteDoc(doc(admin, 'attendanceAdjustments/fix1_reversal')));
 
 /* ═══ 16. تفويض المهام (المرحلة ٧-و) ═══
 

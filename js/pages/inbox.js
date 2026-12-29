@@ -11,14 +11,15 @@
    الشاشة. رصيد كل موظف يظهر في بطاقة طلبه وفي بروفايله.
    ═══════════════════════════════════════════════════════════════════════════ */
 
-import { el, esc, toast } from '../lib/dom.js';
+import { el, esc } from '../lib/dom.js';
 import { icon } from '../lib/icons.js';
-import { getMe, getRequests } from '../lib/state.js';
-import { canApprove, canApproveType } from '../lib/perms.js';
-import { hasChain, ownsCurrentStep, approve } from '../lib/requests.js';
-import { openReject } from '../components/review-modals.js';
+import { getMe, getRequests, getSettings } from '../lib/state.js';
+import { canApprove, canApproveType, canRevoke } from '../lib/perms.js';
+import { hasChain, ownsCurrentStep } from '../lib/requests.js';
+import { openApprove, openReject, openRevoke } from '../components/review-modals.js';
+import { requestLabelOf } from '../lib/leave-balance.js';
 import { empty, callout, pageHead, button, avatar, tableWrap } from '../lib/ui.js';
-import { STATUS_AR } from '../lib/dates.js';
+import { STATUS_AR, REQUEST_TYPE_AR } from '../lib/dates.js';
 import { fmtDate, plural } from '../lib/format.js';
 import { go } from '../lib/nav.js';
 
@@ -42,11 +43,12 @@ export function render(view) {
       (hasChain(r) ? ownsCurrentStep(r) : canApproveType(r)));
     const perm = mine.filter((r) => r.type === 'permission').length;
     const leave = mine.filter((r) => r.type === 'leave').length;
+    const fixes = mine.filter((r) => r.type === 'attendanceFix').length;
 
     view.appendChild(pageHead('بانتظار موافقتك',
       mine.length
         ? `${plural(mine.length, ['طلب واحد', 'طلبان', 'طلبات'])} بانتظار قرارك · ` +
-          `${perm} استئذان · ${leave} إجازة`
+          `${perm} استئذان · ${leave} إجازة${fixes ? ` · ${fixes} تصحيح بصمة` : ''}`
         : 'لا شيء ينتظر قرارك الآن',
       button('تقويم الفريق', 'btn sm ghost', () => go('team-calendar'), 'calendar')));
 
@@ -70,6 +72,7 @@ export function render(view) {
           <option value="">الكل</option>
           <option value="permission">استئذان</option>
           <option value="leave">إجازة</option>
+          <option value="attendanceFix">تصحيح بصمة</option>
         </select></div>
       <div class="field grow"><label for="fSearch">بحث بالاسم</label>
         <input id="fSearch" placeholder="اسم الموظف…"></div>`;
@@ -106,7 +109,8 @@ export function render(view) {
     if (!list.length) { host.appendChild(empty('لا طلبات مطابقة', 'inbox')); return; }
 
     /* ⚠️ جدول واحد بعمود إجراءات — لا قسمان. مرجع التصميم يضع الكلّ في
-       جدول واحد: الصفّ الذي يملك قراره يحمل ✓ و✗، والمحسوم يحمل «—». وهو
+       جدول واحد: الصفّ الذي يملك قراره يحمل ✓ و✗، والمعتمَد يحمل زرّ إلغاء
+       الموافقة للأدمن، وما سواهما «—». وهو
        أصدق أيضاً — القسمان كانا يوحيان بأن «بقيّة الطلبات» نوع مختلف، وهي
        نفسها بعد أن حُسمت أو لأنها ليست من صلاحيته.
 
@@ -120,21 +124,25 @@ export function render(view) {
   /* الجدول — صورة رمزية، نوع، تصنيف، تواريخ، أيام، سبب، تفاصيل، حالة، إجراءات. */
   function requestsTable(rows, canAct) {
     const body = rows.map((r, i) => {
-      const when = r.type === 'permission'
-        ? `${fmtDate(r.date)}${r.time ? ` · ${r.time}` : ''}`
-        : `${fmtDate(r.startDate)} ← ${fmtDate(r.endDate)}`;
-      const days = r.type === 'permission' ? '—' : (r.days || 1);
+      const isLeave = r.type === 'leave';
+      const time = r.type === 'attendanceFix' ? r.claimedTime : r.time;
+      const when = isLeave
+        ? `${fmtDate(r.startDate)} ← ${fmtDate(r.endDate)}`
+        : `${fmtDate(r.date)}${time ? ` · ${time}` : ''}`;
+      const days = isLeave ? (r.days || 1) : '—';
       /* ⚠️ «—» لا زرّ معطّل: المعطّل يوحي بأنه سيعمل لو ضُغط بقوة */
       const acts = canAct(r)
         ? `<span class="rowacts">
              <button type="button" class="iconbtn iconbtn--ok" data-ok="${i}" aria-label="الموافقة على طلب ${esc(r.employeeName || '')}">${icon('check')}</button>
              <button type="button" class="iconbtn iconbtn--no" data-no="${i}" aria-label="رفض طلب ${esc(r.employeeName || '')}">${icon('x')}</button>
            </span>`
-        : '<span class="muted">—</span>';
+        : canRevoke(r)
+          ? `<button type="button" class="btn sm ghost" data-undo="${i}" aria-label="إلغاء الموافقة على طلب ${esc(r.employeeName || '')}">إلغاء الموافقة</button>`
+          : '<span class="muted">—</span>';
       return `<tr>
         <td><span class="cellwho">${avatar(r.employeeName, 28).outerHTML}<b>${esc(r.employeeName || '—')}</b></span></td>
-        <td>${r.type === 'permission' ? 'استئذان' : 'إجازة'}</td>
-        <td>${esc(r.categoryLabel || '—')}</td>
+        <td>${esc(REQUEST_TYPE_AR[r.type])}</td>
+        <td>${esc(requestLabelOf(r, getSettings().leaveTypes) || '—')}</td>
         <td>${esc(when)}</td>
         <td class="num">${esc(String(days))}</td>
         <td>${esc(r.reasonLabel || r.reason || '—')}</td>
@@ -155,16 +163,18 @@ export function render(view) {
     wrap.querySelectorAll('[data-ok]').forEach((b) => {
       b.onclick = async () => {
         const r = rows[+b.dataset.ok];
-        wrap.querySelectorAll('.iconbtn').forEach((x) => { x.disabled = true; });
-        try { await approve(r); toast('تمت الموافقة'); paint(); }
-        catch (e) {
-          console.error(e); toast('تعذّر تنفيذ الموافقة', 'err');
-          wrap.querySelectorAll('.iconbtn').forEach((x) => { x.disabled = false; });
-        }
+        const lock = (on) => wrap.querySelectorAll('.iconbtn').forEach((x) => { x.disabled = on; });
+        lock(true);
+        /* الرسالة تعرضها approve() نفسها، ناجحةً كانت أو بسبب الرفض */
+        try { if (await openApprove(r)) paint(); else lock(false); }
+        catch (e) { lock(false); }
       };
     });
     wrap.querySelectorAll('[data-no]').forEach((b) => {
       b.onclick = () => openReject(rows[+b.dataset.no], paint);
+    });
+    wrap.querySelectorAll('[data-undo]').forEach((b) => {
+      b.onclick = () => openRevoke(rows[+b.dataset.undo], paint);
     });
     return wrap;
   }
