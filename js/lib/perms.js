@@ -56,6 +56,10 @@ export function canApproveType(r) {
 export const hasChain = (r) => Array.isArray(r.chain) && r.chain.length > 0;
 export const chainStep = (r) => (hasChain(r) ? (r.step || 0) : 0);
 export const isLastStep = (r) => hasChain(r) && chainStep(r) + 1 >= r.chain.length;
+/* مطابق لشرط إنشاء الطلب في firestore.rules: سلسلة لا تنتهي بالموارد البشرية
+   تُرفض هناك، فلا يُحفظ نوع إجازة عليها أصلاً. */
+export const chainEndsWithAdmin = (chain) =>
+  Array.isArray(chain) && chain.length > 0 && chain[chain.length - 1] === 'admin';
 
 export const CHAIN_ROLE_AR = { manager: 'مدير القسم', admin: 'الموارد البشرية' };
 export const chainRoleAr = (k) => CHAIN_ROLE_AR[k] || k;

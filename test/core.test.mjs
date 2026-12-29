@@ -22,7 +22,7 @@ import { resolveShift, shiftHours, shiftWindowFor, shiftText,
 import { haversine, nearestBranch, geoRuleFor, branchesOf, activeBranches,
          REMOTE_BRANCH_ID } from '../js/lib/geo.js';
 import { canApprove, canApproveType, hasChain, chainStep, isLastStep,
-         ownsCurrentStep } from '../js/lib/perms.js';
+         chainEndsWithAdmin, ownsCurrentStep } from '../js/lib/perms.js';
 /* ⚠️ ymd() لا toISOString(): الدورة تُبنى على منتصف ليل محلّي، و toISOString
    تحوّله UTC — ففي UTC+3 يقرأ ٢٦ أغسطس على أنه ٢٥. */
 import { cycleOf, ymd } from '../js/lib/dates.js';
@@ -275,6 +275,11 @@ eq('وخطوته صفر',                        0,     chainStep(permReq));
 eq('طلب بسلسلة يُعرف',                  true,  hasChain(chained));
 eq('الخطوة الأولى ليست الأخيرة',        false, isLastStep(chained));
 eq('الخطوة الثانية هي الأخيرة',         true,  isLastStep({ ...chained, step: 1 }));
+eq('مسار ينتهي بالموارد البشرية يُحفظ', true,  chainEndsWithAdmin(['manager', 'admin']));
+eq('والموارد وحدها كذلك',               true,  chainEndsWithAdmin(['admin']));
+eq('مسار ينتهي بمدير القسم لا يُحفظ',   false, chainEndsWithAdmin(['manager']));
+eq('ولو مرّ على الموارد قبله',          false, chainEndsWithAdmin(['admin', 'manager']));
+eq('والمسار الفارغ لا يُعدّ مساراً',    false, chainEndsWithAdmin([]));
 
 setMe(MGR);
 eq('المدير يملك الخطوة الأولى (manager)', true,  ownsCurrentStep(chained));
