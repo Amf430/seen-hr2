@@ -67,6 +67,54 @@ export function attendanceSourceLabel(kind) {
     : kind === 'both' ? 'جهاز البصمة + الجوال' : '';
 }
 
+/* ═══ حدّا اليوم حين يكون له أكثر من سجل ═══
+   أول بصمة دخول وآخر بصمة خروج. حسبة واحدة يستعملها الدمج وعمود «المصدر» في
+   التقرير، وإلا ظهر وقت خروج بلا مصدره.
+
+   ⚠️ كل مصدر يحفظ أول بصمة يراها «دخول» مهما كانت الساعة. فمن دخل بالجوال
+   وطلع ببصمة الجهاز (أو العكس) له دخولان وبلا خروج، وكان الدمج يأخذ أبكرهما
+   ويرمي الثاني — فيظهر «نسيان بصمة الخروج» وخروجه مسجّل فعلاً.
+
+   ⚠️ ثلاث ساعات لا أقل: بصمة ثانية بعد ساعة أو ساعتين قد تكون وصولاً للمكتب
+   بعد دخول من الجوال، وقراءتها خروجاً تخصم بقية اليوم. وفي دورة ديسمبر ٢٠٢٦
+   كان أقصر دوام ضاع خروجه ٢١١ دقيقة. ما دون الحدّ يبقى يوماً بلا خروج، يراه
+   الأدمن ويصحّحه.
+
+   ⚠️ التصحيح المعتمد يغلب: خروج صحّحه الأدمن لا تزيحه بصمة «دخول» أحدث منه،
+   ودخول مصحَّح لا يُقرأ خروجاً.
+
+   سجل واحد لا يُعاد تفسيره هنا: جلساته تبقى حرفياً (انظر الدمج أدناه). */
+const LAST_IN_IS_OUT_MS = 3 * 60 * 60 * 1000;
+
+function dayBoundaries(items) {
+  let firstIn = null, lastIn = null, lastOut = null, outCorrected = false;
+  const pick = (cur, raw, date, coll, wins) => {
+    if (!cur || wins(date, cur.date)) return { raw, date, colls: [coll] };
+    if (date.getTime() === cur.date.getTime()) cur.colls.push(coll);
+    return cur;
+  };
+  const earlier = (a, b) => a < b, later = (a, b) => a > b;
+
+  for (const { coll, rec } of items) {
+    for (const s of sessionsOfRecord(rec)) {
+      const i = tsToDate(s?.in), o = tsToDate(s?.out);
+      if (i) {
+        firstIn = pick(firstIn, s.in, i, coll, earlier);
+        if (!s.inAdjusted) lastIn = pick(lastIn, s.in, i, coll, later);
+      }
+      if (o) {
+        lastOut = pick(lastOut, s.out, o, coll, later);
+        if (s.outAdjusted) outCorrected = true;
+      }
+    }
+  }
+
+  const lastInIsOut = items.length > 1 && !outCorrected && !!lastIn
+    && lastIn.date - firstIn.date >= LAST_IN_IS_OUT_MS
+    && (!lastOut || lastIn.date > lastOut.date);
+  return { firstIn, lastOut: lastInIsOut ? lastIn : lastOut };
+}
+
 /* مصدر كل حدّ لا مصدر اليوم كله. في التقرير المدموج قد يأتي الدخول الأبكر
    من الجهاز والخروج الأحدث من الجوال، لذلك لا تكفي قيمة source='combined'.
    نقرأ السجلات التي حفظها mergeAttendanceSources للتدقيق، بلا إعادة دمج أو
@@ -76,33 +124,15 @@ export function attendanceBoundarySources(record) {
   if (!record) return { inSource: '', outSource: '' };
   const raw = Array.isArray(record.__sourceRecords) && record.__sourceRecords.length
     ? record.__sourceRecords : [{ coll: record.source || '', rec: record }];
-  let firstIn = null, lastOut = null;
-  let inKinds = new Set(), outKinds = new Set();
-
-  for (const item of raw) {
-    const rec = item?.rec;
-    if (!rec || (record.date && rec.date && rec.date !== record.date)) continue;
-    const kind = sourceKindOf(item.coll || rec.source || '');
-    if (!kind) continue;
-    for (const session of sessionsOfRecord(rec)) {
-      const inDate = tsToDate(session?.in);
-      if (inDate) {
-        const ms = inDate.getTime();
-        if (firstIn == null || ms < firstIn) { firstIn = ms; inKinds = new Set([kind]); }
-        else if (ms === firstIn) inKinds.add(kind);
-      }
-      const outDate = tsToDate(session?.out);
-      if (outDate) {
-        const ms = outDate.getTime();
-        if (lastOut == null || ms > lastOut) { lastOut = ms; outKinds = new Set([kind]); }
-        else if (ms === lastOut) outKinds.add(kind);
-      }
-    }
-  }
+  const items = raw
+    .filter((x) => x?.rec && !(record.date && x.rec.date && x.rec.date !== record.date))
+    .map(({ coll, rec }) => ({ coll: sourceKindOf(coll || rec.source || ''), rec }))
+    .filter((x) => x.coll);
+  const { firstIn, lastOut } = dayBoundaries(items);
 
   const kindOf = (kinds) => kinds.has('physical') && kinds.has('mobile') ? 'both'
     : kinds.has('physical') ? 'physical' : kinds.has('mobile') ? 'mobile' : '';
-  return { inSource: kindOf(inKinds), outSource: kindOf(outKinds) };
+  return { inSource: kindOf(new Set(firstIn?.colls)), outSource: kindOf(new Set(lastOut?.colls)) };
 }
 
 /* UID السجل الخام المقصود، لا UID الوثيقة الموحّدة. الدمج يطبع employeeUid
@@ -210,14 +240,7 @@ export function mergeAttendanceSources(users, sourceGroups) {
       };
     }
 
-    let firstIn = null, lastOut = null;
-    for (const { rec } of records) {
-      for (const s of sessionsOfRecord(rec)) {
-        const i = tsToDate(s.in), o = tsToDate(s.out);
-        if (i && (!firstIn || i < firstIn.date)) firstIn = { raw: s.in, date: i };
-        if (o && (!lastOut || o > lastOut.date)) lastOut = { raw: s.out, date: o };
-      }
-    }
+    const { firstIn, lastOut } = dayBoundaries(records);
 
     const preferred = records.find((x) => x.rec.employeeUid === canonicalUid)?.rec || records[0].rec;
     const missedCheckIn = records.some(({ rec }) => rec.missedCheckIn === true);
