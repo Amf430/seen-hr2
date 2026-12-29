@@ -2,6 +2,7 @@ import { el, esc, uid, toast, openModal } from '../../lib/dom.js';
 /* ⚠️ chainRoleAr و openModal سقطتا في الدمج، وكلتاهما تُستدعى في مسار العرض
    نفسه (chainRoleAr في السطر 31 داخل draw) — فكانت الصفحة ترمي عند فتحها. */
 import { chainRoleAr } from '../../lib/requests.js';
+import { chainEndsWithAdmin } from '../../lib/perms.js';
 import { getSettings } from '../../lib/state.js';
 import { saveSettings } from '../../lib/settings.js';
 import { chipCard } from '../../components/chip-card.js';
@@ -200,6 +201,7 @@ function openChain(t, after) {
   };
   m.$('#chSave').onclick = async () => {
     if (!cur.length) { m.$('#chErr').textContent = 'أضف خطوة واحدة على الأقل، أو اختر «بلا سلسلة»'; return; }
+    if (!chainEndsWithAdmin(cur)) { m.$('#chErr').textContent = 'آخر خطوة لازم تكون «الموارد البشرية»'; return; }
     t.approvalChain = cur;
     await saveSettings(['leaveTypes']);
     m.close(); after(); toast('حُفظ مسار الاعتماد', 'ok');

@@ -112,6 +112,56 @@ eq('دمج المصدرين يحفظ دليل الخروج المعلّم', [tru
    [out[0].missedCheckIn, out[0].sessions[0].in,
     out[0].sessions[0].out.toTimeString().slice(0, 5)]);
 
+console.log('\n\x1b[1m═══ خروج محفوظ «دخول» في المصدر الآخر ═══\x1b[0m');
+{
+  const zkR = (sessions, over) => ({ coll: 'zkAttendance', records: [rec('newUid', 'device', sessions, over)] });
+  const webR = (sessions, over) => ({ coll: 'attendance', records: [rec('newUid', 'web', sessions, over)] });
+  const hm = (d) => d ? d.toTimeString().slice(0, 5) : null;
+  const day = (...groups) => mergeAttendanceSources(users, groups)[0];
+  const bounds = (d) => [hm(d.sessions[0].in), hm(d.sessions[0].out)];
+
+  let d = day(zkR([{ in: at('18:05'), out: null }]), webR([{ in: at('09:00'), out: null }]));
+  eq('دخل بالجوال وطلع من الجهاز → الخروج يُحفظ', ['09:00', '18:05'], bounds(d));
+  eq('ومصدر كل حدّ صحيح في التقرير', { inSource: 'mobile', outSource: 'physical' }, attendanceBoundarySources(d));
+  eq('ولا يبقى «داخل الآن» بعد خروجه', false, liveAttendanceInfo(d).open);
+  eq('وجلسة واحدة لا جلستان', 1, d.sessions.length);
+  eq('والسجل الخام لم يُلمس', null, d.__sourceRecords[0].rec.sessions[0].out);
+
+  d = day(zkR([{ in: at('09:00'), out: null }]), webR([{ in: at('18:05'), out: null }]));
+  eq('والعكس: دخل من الجهاز وطلع بالجوال', ['09:00', '18:05'], bounds(d));
+  eq('ومصدراه معكوسان', { inSource: 'physical', outSource: 'mobile' }, attendanceBoundarySources(d));
+
+  d = day(zkR([{ in: at('09:04'), out: null }]), webR([{ in: at('09:00'), out: null }]));
+  eq('بصمتان عند الوصول بينهما دقائق ليستا خروجاً', ['09:00', null], bounds(d));
+  eq('ويبقى داخل العمل', true, liveAttendanceInfo(d).open);
+  eq('ولا مصدر لخروج غير موجود', '', attendanceBoundarySources(d).outSource);
+
+  d = day(zkR([{ in: at('11:59'), out: null }]), webR([{ in: at('09:00'), out: null }]));
+  eq('وصول للمكتب قبل ثلاث ساعات ليس خروجاً', ['09:00', null], bounds(d));
+  d = day(zkR([{ in: at('12:00'), out: null }]), webR([{ in: at('09:00'), out: null }]));
+  eq('وعند الثلاث ساعات تماماً يصير خروجاً', ['09:00', '12:00'], bounds(d));
+
+  d = day(zkR([{ in: at('13:00'), out: at('18:00') }]), webR([{ in: at('09:00'), out: null }]));
+  eq('خروج حقيقي أحدث يغلب بصمة وسط الدوام', ['09:00', '18:00'], bounds(d));
+  d = day(zkR([{ in: at('18:05'), out: null }]), webR([{ in: at('09:00'), out: at('13:00') }]));
+  eq('آخر بصمة تغلب خروجاً أقدم في المصدر الآخر', ['09:00', '18:05'], bounds(d));
+  eq('ومصدرها هو المصدر الأحدث وحده', 'physical', attendanceBoundarySources(d).outSource);
+
+  d = day(zkR([{ in: at('18:05'), out: at('17:30'), outAdjusted: true }]), webR([{ in: at('09:00'), out: null }]));
+  eq('خروج صحّحه الأدمن لا تزيحه بصمة خام أحدث', ['09:00', '17:30'], bounds(d));
+  d = day(zkR([{ in: at('13:00'), out: null, inAdjusted: true }]), webR([{ in: at('09:00'), out: null }]));
+  eq('ودخول مصحَّح لا يُقرأ خروجاً', ['09:00', null], bounds(d));
+
+  d = mergeAttendanceSources(users, [{ coll: 'zkAttendance', records: [
+    rec('oldUid', 'device', [{ in: at('09:43'), out: null }]),
+    rec('newUid', 'device', [{ in: at('20:14'), out: null }])
+  ] }])[0];
+  eq('سجلّا جهاز بهويتين لنفس الموظف يكتملان', ['09:43', '20:14'], bounds(d));
+
+  d = day(zkR([{ in: at('09:00'), out: null }, { in: at('18:00'), out: null }]));
+  eq('سجل واحد تبقى جلساته حرفياً', [2, null], [d.sessions.length, d.sessions[1].out]);
+}
+
 console.log('\n\x1b[1m═══ الموجودون داخل العمل ودلالة المصدر ═══\x1b[0m');
 
 out = mergeAttendanceSources(users, [{ coll: 'zkAttendance', records: [

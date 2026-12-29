@@ -475,7 +475,14 @@ await check('admin approves a payroll run',          true,  () => setDoc(doc(adm
 await check('admin EDITS an approved run',           false, () => updateDoc(doc(admin, 'payrollRuns/2026-07'), { totals: { net: 1 } }));
 await check('admin RE-approves over a run',          false, () => setDoc(doc(admin, 'payrollRuns/2026-07'), run({ totals: { net: 9 } })));
 await check('admin DELETES an approved run',         false, () => deleteDoc(doc(admin, 'payrollRuns/2026-07')));
-await check('employee reads the approved run',       true,  () => getDoc(doc(emp, 'payrollRuns/2026-07')));
+/* ⚠️ الوثيقة تحمل رواتب الشركة كلها، فلا يقرأها موظف ولا مدير قسم */
+await check('employee reads the approved run',       false, () => getDoc(doc(emp, 'payrollRuns/2026-07')));
+await check('employee lists payroll runs',           false, () => getDocs(collection(emp, 'payrollRuns')));
+await check('manager reads the approved run',        false, () => getDoc(doc(mgr, 'payrollRuns/2026-07')));
+await check('manager lists payroll runs',            false, () => getDocs(collection(mgr, 'payrollRuns')));
+await check('admin reads the approved run',          true,  () => getDoc(doc(admin, 'payrollRuns/2026-07')));
+await check('admin reads a cycle with no run yet',   true,  () => getDoc(doc(admin, 'payrollRuns/2026-08')));
+await check('admin lists payroll runs',              true,  () => getDocs(collection(admin, 'payrollRuns')));
 
 const adj = (over = {}) => ({
   employeeUid: 'empU', employeeName: 'سالم', date: ymdKsa(), coll: 'zkAttendance',
@@ -575,6 +582,14 @@ await check('CHAIN: manager acts on admin step',     false, () => updateDoc(doc(
 await check('CHAIN: reject with no reason',          false, () => updateDoc(doc(mgr, 'requests/ch1'), { status: 'rejected', rejectReason: '', reviewedBy: 'فهد', reviewedAt: serverTimestamp() }));
 await check('CHAIN: employee signs a step',          false, () => updateDoc(doc(emp, 'requests/ch1'), { step: 1, approvals: [sign('empU', 0)], status: 'pending', reviewedBy: 'سالم', reviewedAt: serverTimestamp() }));
 await check('CHAIN: request pre-signed at creation', false, () => addDoc(collection(emp, 'requests'), validLeave({ chain: ['admin'], step: 1, approvals: [sign('empU', 0)] })));
+
+/* ⚠️ السلسلة يكتبها جهاز الموظف: لو انتهت بالمدير صار اعتماده نهائياً بلا موارد بشرية */
+await check('CHAIN: leave ends at the manager',      false, () => addDoc(collection(emp, 'requests'), validLeave({ chain: ['manager'], step: 0, approvals: [] })));
+await check('CHAIN: admin first, manager last',      false, () => addDoc(collection(emp, 'requests'), validLeave({ chain: ['admin', 'manager'], step: 0, approvals: [] })));
+await check('CHAIN: unknown role in the last step',  false, () => addDoc(collection(emp, 'requests'), validLeave({ chain: ['manager', 'employee'], step: 0, approvals: [] })));
+await check('CHAIN: empty chain',                    false, () => addDoc(collection(emp, 'requests'), validLeave({ chain: [], step: 0, approvals: [] })));
+await check('CHAIN: leave straight to HR',           true,  () => addDoc(collection(emp, 'requests'), validLeave({ chain: ['admin'], step: 0, approvals: [] })));
+await check('CHAIN: leave with no chain field',      true,  () => addDoc(collection(emp, 'requests'), validLeave()));
 
 await check('CHAIN: manager signs step 0',           true,  () => updateDoc(doc(mgr, 'requests/ch1'), { step: 1, approvals: [sign('mgrU', 0)], status: 'pending', reviewedBy: 'فهد', reviewedAt: serverTimestamp() }));
 await check('CHAIN: admin signs the final step',     true,  () => updateDoc(doc(admin, 'requests/ch1'), { step: 2, approvals: [sign('mgrU', 0), sign('adminU', 1)], status: 'approved', reviewedBy: 'المدير', reviewedAt: serverTimestamp() }));
