@@ -16,6 +16,7 @@ import { getUsers, getRequests, getMe } from '../lib/state.js';
 import { cycleOf, ymdKsa } from '../lib/dates.js';
 import { fmtDate as fd, money, hhmm, hm, greeting, firstName, fmtDayDate } from '../lib/format.js';
 import { fetchAttendance } from '../lib/attendance.js';
+import { attendanceFetchRange } from '../lib/flex-shift.js';
 import { payrollConfig } from '../lib/payroll.js';
 import { canApprove } from '../lib/perms.js';
 import { go, isStale } from '../lib/nav.js';
@@ -119,20 +120,21 @@ export async function render(view, token) {
   /* ═══ الجلب المتأخر ═══ */
   const today = ymdKsa(new Date());
   const wk = weekWindow();
-  let todayRecs = [], zk = [], cycleWeb = [], weekWeb = [], weekZk = [], adjustments = [], run = null;
+  const src = attendanceFetchRange(cyc), wkSrc = attendanceFetchRange(wk);
+  let zk = [], cycleWeb = [], weekWeb = [], weekZk = [], adjustments = [], run = null;
   try {
     /* ⚠️ نافذة الأسبوع تُجلب كاملةً من المصدرين: لوحة المنتظمين تحسب
        «أيّهما أبكر»، ولا يكفيها سجل اليوم من الجوال ولا دورة الجهاز وحدها. */
-    const adjFrom = ymdKsa(wk.start < cyc.start ? wk.start : cyc.start);
+    const adjFrom = ymdKsa(wkSrc.start < src.start ? wkSrc.start : src.start);
     const adjTo = ymdKsa(wk.end > cyc.end ? wk.end : cyc.end);
     const loaded = await Promise.all([
       loadRequiredAttendanceSources({
-        physical: () => fetchAttendance(cyc, 'zkAttendance'),
-        mobile: () => fetchAttendance(cyc, 'attendance')
+        physical: () => fetchAttendance(src, 'zkAttendance'),
+        mobile: () => fetchAttendance(src, 'attendance')
       }),
       loadRequiredAttendanceSources({
-        physical: () => fetchAttendance(wk, 'zkAttendance'),
-        mobile: () => fetchAttendance(wk, 'attendance')
+        physical: () => fetchAttendance(wkSrc, 'zkAttendance'),
+        mobile: () => fetchAttendance(wkSrc, 'attendance')
       }),
       adjustmentsInRange(adjFrom, adjTo),
       getRun(cyc.key)
@@ -143,7 +145,6 @@ export async function render(view, token) {
     weekWeb = loaded[1].mobile;
     adjustments = loaded[2];
     run = loaded[3];
-    todayRecs = cycleWeb.filter((r) => r.date === today);
   } catch (e) {
     console.error(e);
     if (isStale(token)) return;
@@ -179,7 +180,7 @@ export async function render(view, token) {
      ⚠️ النشر لا يُعطّل اللوحة إن فشل: بطاقة تحفيز لا تستحق أن تُسقط لوحة
      القيادة كلها، فنعرض المحسوب محلياً ونمضي. */
   const weekAdjustments = adjustments.filter((a) =>
-    a.date >= ymdKsa(wk.start) && a.date <= ymdKsa(wk.end));
+    a.date >= ymdKsa(wkSrc.start) && a.date <= ymdKsa(wk.end));
   const weekUnified = adjustedUnifiedAttendance(staff, weekZk, weekWeb, weekAdjustments);
   const punc = weeklyPunctuality(staff, weekUnified, reqs);
   if (punc.board.length) {
@@ -202,9 +203,11 @@ export async function render(view, token) {
   });
 
   /* ── شريط النبض النهائي: الحضور الحيّ يتصدّر ── */
+  /* السبت يحتاج جمعته: من داومها اليومُ بدلٌ عنها، فلا يُعدّ «لم يسجّل» */
+  const dayFrom = ymdKsa(attendanceFetchRange({ start: new Date(today + 'T00:00:00') }).start);
+  const nearToday = (r) => r.date >= dayFrom && r.date <= today;
   const todayUnified = adjustedUnifiedAttendance(
-    staff, zk.filter((r) => r.date === today), todayRecs,
-    adjustments.filter((a) => a.date === today));
+    staff, zk.filter(nearToday), cycleWeb.filter(nearToday), adjustments.filter(nearToday));
   const ta = todayAttendance(staff, todayUnified, reqs);
   const rateColor = (r) => r >= 90 ? 'var(--green)' : r >= 70 ? 'var(--amber)' : 'var(--red)';
 

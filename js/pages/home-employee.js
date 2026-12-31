@@ -22,6 +22,7 @@ import { go, isStale } from '../lib/nav.js';
 import { docsOf, docStatus } from '../lib/documents.js';
 import { contractDaysLeft, ymdKsa, cycleOf, ymd, AR_DAYS, AR_MONTHS } from '../lib/dates.js';
 import { fetchMyAttendance, uidsOf, buildDailyStatus } from '../lib/attendance.js';
+import { attendanceFetchRange } from '../lib/flex-shift.js';
 import { adjustmentsForUsers, adjustedUnifiedAttendance } from '../lib/adjustments.js';
 import { cycleGridOf, monthSummary, minToHm } from '../lib/timesheet.js';
 import { resolveShift } from '../lib/shifts.js';
@@ -282,11 +283,12 @@ async function paintTimesheet(host, me, token) {
      أحدهما وحده يكفي لتحويل أيام حاضرة إلى غياب. القراءة إمّا تنجح كاملةً
      أو تُقال للموظف صراحةً: «تعذّرت» لا «غائب». */
   let recs = [];
+  const src = attendanceFetchRange(cyc);
   try {
     const [zk, web, adjustments] = await Promise.all([
-      fetchMyAttendance(cyc, uidsOf(me), 'zkAttendance'),
-      fetchMyAttendance(cyc, uidsOf(me), 'attendance'),
-      adjustmentsForUsers([me], ymd(cyc.start), ymd(cyc.end))
+      fetchMyAttendance(src, uidsOf(me), 'zkAttendance'),
+      fetchMyAttendance(src, uidsOf(me), 'attendance'),
+      adjustmentsForUsers([me], ymd(src.start), ymd(src.end))
     ]);
     recs = adjustedUnifiedAttendance([me], zk, web, adjustments);
   } catch (e) {

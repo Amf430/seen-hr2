@@ -68,7 +68,8 @@ export function dateException(dateStr) {
    shiftPlans، فنُركّب خطة واحدة في الذاكرة من settings.shifts بدل أن نطلب
    ترحيل بيانات. يوم النشر لا تُلمس وثيقة واحدة، والسلوك مطابق للسابق بالحرف.
 
-   الخطة: { id, name, days:{0..6:{type,start,end}}, checkInCutoff, active } */
+   الخطة: { id, name, days:{0..6:{type,start,end}}, checkInCutoff, active,
+            flex?:{ from, earlyBefore?, earlyPlanId? } }   ← flexOf أدناه */
 export const DEFAULT_PLAN_ID = 'plan_default';
 
 export function shiftPlansOf() {
@@ -101,14 +102,47 @@ const dayOfPlan = (plan, dow) => (plan && plan.days ? plan.days[dow] : null) || 
    المرحلة ١ (قفل تسجيل الحضور) تستقبل «وردية» لا «خطة»، وبلا هذا النسخ
    ما فيه طريق يوصّل قيمة القفل من الخطة إلى دالة النافذة. غيابه = undefined
    = القفل يسقط إلى نهاية الوردية، وهو سلوك اليوم بالضبط. */
-const fromPlan = (s, plan, src) => ({
+const fromPlan = (s, plan, src, dow, dateStr) => ({
   ...s,
   src,
   planId: plan.id,
   planName: plan.name,
   exLabel: 'خطة ' + plan.name,
-  ...(plan.checkInCutoff ? { checkInCutoff: plan.checkInCutoff } : {})
+  ...(plan.checkInCutoff ? { checkInCutoff: plan.checkInCutoff } : {}),
+  ...flexOf(plan, s, dow, dateStr)
 });
+
+/* ═══ الدوام المرن — قرار المالك ٢٠٢٦-١٢-٣١ ═══
+
+   المبيعات دوامهم بالساعات لا بوقت الدخول: العدّ من أول بصمة لآخر بصمة،
+   والمطلوب طول الوردية نفسها (الصباحي ٩ بالبريك، المسائي ٨، السبت ٦).
+
+   plan.flex = { from: 'YYYY-MM-DD', earlyBefore: 'HH:MM', earlyPlanId }
+
+   ⚠️ غياب flex = وردية ثابتة بالحرف كما كانت. و`from` إلزامي: تفعيله اليوم
+   على خطة قديمة بلا تاريخ يعيد حساب شهور صُرفت رواتبها. flex بلا تاريخ
+   صالح يسقط للحساب الثابت ولا يُخمَّن له تاريخ.
+
+   early: من أسبوعه مسائي وحضر الصبح دوامه دوام الصباحي بساعة بريكه (٩ لا ٨).
+   يُحفظ مرجعاً للخطة الصباحية لا رقماً مكتوباً، فالسبت يأخذ ساعات سبتها (٦)
+   بلا استثناء خاص به. الوردية المُرجعة تحمله، والقرار بعد معرفة أول بصمة —
+   انظر shiftForPunch في flex-shift.js. */
+const HM_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
+const YMD_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+export const isFlexPlan = (plan) => !!plan?.flex && YMD_RE.test(plan.flex.from || '');
+
+function flexOf(plan, day, dow, dateStr) {
+  if (!isFlexPlan(plan) || dateStr < plan.flex.from) return {};
+  if (!day || day.type === 'off' || !day.start || !day.end) return {};
+  const { earlyBefore, earlyPlanId } = plan.flex;
+  const ep = HM_RE.test(earlyBefore || '') && earlyPlanId !== plan.id ? activePlan(earlyPlanId) : null;
+  const eDay = dayOfPlan(ep, dow);
+  const early = eDay && eDay.type !== 'off' && eDay.start && eDay.end
+    ? { before: earlyBefore, type: eDay.type, start: eDay.start, end: eDay.end,
+        planId: ep.id, planName: ep.name } : null;
+  return { flex: early ? { early } : {} };
+}
 
 /* ═══ حلّ الوردية ═══
 
@@ -131,7 +165,10 @@ export function resolveShift(dateStr, dow, deptName, emp) {
   const roster = emp ? resolveRosterDay({ ...emp, department: emp.department || deptName }, dateStr) : null;
   if (roster?.kind === 'rest')
     return { type: 'off', start: '', end: '', src: 'weeklyRoster', exLabel: 'راحة أسبوعية بديلة' };
-  if (roster?.kind === 'shift') return roster.shift;
+  /* ⚠️ لقطة الجدول تحفظ الأوقات ولا تحفظ المرونة، فتُقرأ من خطتها. بدونها
+     يصير موظف دوامه مرن «متأخراً» في الأسبوع الذي عبّاه مديره وحده. */
+  if (roster?.kind === 'shift')
+    return { ...roster.shift, ...flexOf(planById(roster.shift.planId), roster.shift, dow, dateStr) };
 
   const ex = dateException(dateStr);
   if (ex) {
@@ -150,7 +187,7 @@ export function resolveShift(dateStr, dow, deptName, emp) {
     const rp = activePlan(rotationPlanIdOn(deptOf(deptName || emp.department), emp, dateStr, swapped));
     const rDay = dayOfPlan(rp, dow);
     if (rDay) {
-      const sh = fromPlan(rDay, rp, swapped ? 'swap' : 'rotation');
+      const sh = fromPlan(rDay, rp, swapped ? 'swap' : 'rotation', dow, dateStr);
       return swapped ? { ...sh, exLabel: 'تبديل مع زميل · ' + rp.name } : sh;
     }
   }
@@ -158,14 +195,14 @@ export function resolveShift(dateStr, dow, deptName, emp) {
   /* ٢) خطة الموظف — تتقدّم على قسمه */
   const ep = emp ? activePlan(emp.shiftPlanId) : null;
   const eDay = dayOfPlan(ep, dow);
-  if (eDay) return fromPlan(eDay, ep, 'empPlan');
+  if (eDay) return fromPlan(eDay, ep, 'empPlan', dow, dateStr);
 
   const d = deptOf(deptName);
 
   /* ٣) خطة القسم */
   const dp = d ? activePlan(d.shiftPlanId) : null;
   const dDay = dayOfPlan(dp, dow);
-  if (dDay) return fromPlan(dDay, dp, 'deptPlan');
+  if (dDay) return fromPlan(dDay, dp, 'deptPlan', dow, dateStr);
 
   /* ٤) الشكل القديم لورديات القسم — يبقى يعمل ولا يُرحَّل تلقائياً */
   if (d && d.shifts && d.shifts[dow])
@@ -175,17 +212,26 @@ export function resolveShift(dateStr, dow, deptName, emp) {
   const S = getSettings();
   const def = activePlan(S.defaultShiftPlanId);
   const defDay = dayOfPlan(def, dow);
-  if (defDay) return fromPlan(defDay, def, 'plan');
+  if (defDay) return fromPlan(defDay, def, 'plan', dow, dateStr);
 
   const s = (S.shifts || {})[dow];
   return s ? { ...s, src: 'company' } : { type: 'off', start: '', end: '', src: 'none' };
 }
 
-/* مَن يتبع خطة — لحراسة الحذف في الواجهة */
+/* مَن يتبع خطة — لحراسة الحذف في الواجهة.
+
+   ⚠️ يشمل دورة الفريقين والخطة المرنة التي ترجع لهذه الخطة: كان الحذف يرى
+   خطة القسم وخطة الموظف وحدهما، فخطةُ دورةٍ تُحذف ويسقط فريقها على دوام
+   الشركة بصمت. */
 export function planUsage(planId, users) {
-  const depts = (getSettings().departments || []).filter((d) => d.shiftPlanId === planId);
+  const S = getSettings();
+  const depts = (S.departments || []).filter((d) => d.shiftPlanId === planId
+    || d.rotation?.planA === planId || d.rotation?.planB === planId);
   const emps  = (users || []).filter((u) => u.shiftPlanId === planId);
-  return { depts: depts.length, employees: emps.length, deptNames: depts.map((d) => d.name) };
+  const plans = (S.shiftPlans || []).filter((p) => p && p.id !== planId
+    && isFlexPlan(p) && p.flex.earlyPlanId === planId);
+  return { depts: depts.length, employees: emps.length, deptNames: depts.map((d) => d.name),
+    planNames: plans.map((p) => p.name) };
 }
 
 /* عدد ساعات الوردية المطلوبة — يدعم العبور لمنتصف الليل */
@@ -206,7 +252,7 @@ export function shiftWindowFor(baseDate, sh) {
 
 export function shiftText(sh) {
   if (!sh || sh.type === 'off') return sh && sh.exLabel ? sh.exLabel : 'راحة';
-  const kind = sh.type === 'evening' ? 'مسائي' : 'صباحي';
+  const kind = (sh.type === 'evening' ? 'مسائي' : 'صباحي') + (sh.flex ? ' مرن' : '');
   return `${kind} ${sh.start || ''}–${sh.end || ''}`;
 }
 
@@ -280,6 +326,17 @@ export const CHECK_IN_EARLY_MIN = 60;
    بصمت. */
 export const CHECK_IN_LATE_MIN = 240;
 
+/* الدوام المرن يفتح من الصبح: من أسبوعه مسائي ويجي ١٠ الصباح دوامه محسوب من
+   دخوله، ونافذة «ساعة قبل الوردية» كانت تمنعه من البصمة إلى الواحدة ظهراً
+   (وقعت ٧ مرات في دورة ديسمبر ٢٠٢٦).
+   وما قبل السادسة ليس صباح اليوم بل آخر سهرة أمس. */
+export const FLEX_OPENS_AT = '06:00';
+
+/* البصمة الوحيدة في المرن خروجٌ إن جاءت بعد هذه الساعة — قرار المالك
+   ٢٠٢٦-١٢-٣٠. حدّ الوردية الثابتة (بداية + ٤ ساعات) يقع ١٣:٠٠ للصباحي، وفي
+   المرن من دخل ٢ الظهر دخل فعلاً. والمسائي حدّه ١٨:٠٠ أبعد، فيؤخذ الأبعد. */
+export const FLEX_LONE_OUT_AFTER = '16:00';
+
 /* → { opensAt, closesAt, policyClosesAt, shiftEnd } | null
    (null = يوم راحة، فلا نافذة ولا قفل)
 
@@ -289,13 +346,18 @@ export const CHECK_IN_LATE_MIN = 240;
 export function checkInWindow(baseDate, shift) {
   const win = shiftWindowFor(baseDate, shift);
   if (!win) return null;
-  const opensAt = new Date(win.start.getTime() - CHECK_IN_EARLY_MIN * 60000);
+  let opensAt = new Date(win.start.getTime() - CHECK_IN_EARLY_MIN * 60000);
+  const flex = !!shift.flex;
+  if (flex) opensAt = new Date(Math.min(opensAt, hmToDate(baseDate, FLEX_OPENS_AT)));
 
   /* ⚠️ الأقرب من الاثنين: بداية الوردية + أربع ساعات، أو نهايتها. وردية
      مدّتها ثلاث ساعات لا تُفتح نافذة حضورها بعد انتهائها بساعة. */
-  const byPolicy = new Date(win.start.getTime() + CHECK_IN_LATE_MIN * 60000);
+  let byPolicy = new Date(win.start.getTime() + CHECK_IN_LATE_MIN * 60000);
+  if (flex) byPolicy = new Date(Math.max(byPolicy, hmToDate(baseDate, FLEX_LONE_OUT_AFTER)));
   const policyClosesAt = byPolicy < win.end ? byPolicy : win.end;
-  let closesAt = policyClosesAt;
+  /* المرن يُغلق مع نهاية الوردية لا بعد أربع ساعات: من تأخر ينقص من ساعاته،
+     ومنعُه من البصمة يحوّل يوماً ناقصاً إلى يوم بلا دخول. */
+  let closesAt = flex ? win.end : policyClosesAt;
   if (shift && shift.checkInCutoff) {
     const c = hmToDate(baseDate, shift.checkInCutoff);
     /* ⚠️ قفل صريح قبل بداية الوردية يخصّ اليوم التالي لا الماضي — وردية

@@ -5,6 +5,7 @@ import { refreshUsers } from '../lib/users.js';
 import { recentCyclesList, ymdKsa } from '../lib/dates.js';
 import { money, hhmm, fmtDT } from '../lib/format.js';
 import { fetchAttendance } from '../lib/attendance.js';
+import { attendanceFetchRange } from '../lib/flex-shift.js';
 import { computePayroll, payrollConfig } from '../lib/payroll.js';
 import { payrollExport } from '../lib/excel.js';
 import { approveRun, getRun, diffAgainstRun, sameRulesAsRun } from '../lib/payroll-runs.js';
@@ -60,14 +61,15 @@ export async function render(view, token) {
     try {
       await refreshUsers();
       if (comparable) {
+        const src = attendanceFetchRange(cyc);
         const loaded = await Promise.all([
           loadRequiredAttendanceSources({
             ...(source !== PAYROLL_ATTENDANCE_SOURCE.MOBILE
-              ? { physical: () => fetchAttendance(cyc, 'zkAttendance') } : {}),
+              ? { physical: () => fetchAttendance(src, 'zkAttendance') } : {}),
             ...(source !== PAYROLL_ATTENDANCE_SOURCE.PHYSICAL
-              ? { mobile: () => fetchAttendance(cyc, 'attendance') } : {})
+              ? { mobile: () => fetchAttendance(src, 'attendance') } : {})
           }),
-          adjustmentsInRange(ymdKsa(cyc.start), ymdKsa(cyc.end))
+          adjustmentsInRange(ymdKsa(src.start), ymdKsa(src.end))
         ]);
         physical = loaded[0].physical || [];
         mobile = loaded[0].mobile || [];

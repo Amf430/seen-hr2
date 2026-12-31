@@ -1535,6 +1535,90 @@ group('دورة الفريقين وتبديل اليوم');
   settings();
 }
 
+/* ══════════════════ الدوام المرن وبدل الجمعة (قرار ٢٠٢٦-١٢-٣١) ══════════════════
+   السجلات والمسير يقرآن اليوم من flex-shift.js نفسها. كل يوم هنا يُفحص في
+   الاثنين معاً: رقمان مختلفان لنفس اليوم = خصم لا يراه الموظف في سجلّه. */
+group('الدوام المرن وبدل الجمعة');
+{
+  const plan = (id, name, type, st, en, flex) => ({ id, name, active:true, flex, days: Object.fromEntries(
+    [0,1,2,3,4].map((d) => [d, { type, start:st, end:en }])
+      .concat([[5, { type:'off', start:'', end:'' }], [6, { type:'evening', start:'13:00', end:'19:00' }]])) });
+  const flexSettings = (planId, from = '2026-05-26', over = {}) => settings({
+    payroll: { hoursPerDay:8, daysPerMonth:30, graceMinutes:15 },
+    shiftPlans: [plan('am','صباحي','morning','09:00','18:00', { from }),
+                 plan('pm','مسائي','evening','14:00','22:00', { from, earlyBefore:'12:00', earlyPlanId:'am' })],
+    departments: [{ id:'sales', name:'المبيعات', shiftPlanId:planId }], ...over });
+  const D1 = '2026-06-01', FRI = '2026-06-05', SAT = '2026-06-06';
+  const flexMonth = (over = {}) => {
+    const recs = [];
+    for (let d = new Date(CYC.start); d <= CYC.end; d.setDate(d.getDate()+1)) {
+      const ds = ymd(d), dow = d.getDay();
+      if (ds in over) { if (over[ds]) recs.push(over[ds]); continue; }
+      if (dow !== 5) recs.push(dow === 6 ? rec(ds, '13:00', '19:00') : rec(ds, '10:30', '19:30'));
+    }
+    return recs;
+  };
+  /* اليوم في السجلات وفي المسير */
+  const both = (ds, over, reqs = [], now) => {
+    const recs = flexMonth(over), opts = now ? { now } : {};
+    const row = buildDailyStatus(CYC, [EMP], reqs, recs, { compensate:true, ...opts }).find((r) => r.dateStr === ds);
+    const run = computePayroll(CYC, [EMP], reqs, recs, opts)[0];
+    return { row, run, pay: run.details.find((x) => x.dateStr === ds) };
+  };
+
+  flexSettings('am');
+  const r0 = runPayroll(flexMonth());
+  eq('من يكمل ساعاته من دخوله لا خصم عليه', { late:0, early:0, absent:0, total:0 },
+     { late:r0.lateMin, early:r0.earlyMin, absent:r0.absentDays, total:+r0.total.toFixed(2) });
+
+  let x = both(D1, { [D1]: rec(D1, '11:00', '19:00') });
+  eq('ناقص ساعة: السجل', ['late', 'ناقص ساعات', 60, 0], [x.row.cls, x.row.status, x.row.lateMin, x.row.punctualityEarlyMin]);
+  eq('ناقص ساعة: المسير بنفس الرقم', ['ناقص ساعات', 60, 0, 37.5], [x.pay.status, x.pay.lm, x.pay.em, +x.pay.ded.toFixed(2)]);
+
+  flexSettings('pm');
+  x = both(D1, { [D1]: rec(D1, '10:00', '18:00') });
+  eq('أسبوعه مسائي وحضر الصبح: عليه ٩', [60, 60, 9], [x.row.lateMin, x.pay.lm, x.pay.need]);
+  x = both(D1, { [D1]: rec(D1, '14:30', '22:30') });
+  eq('وحضر الظهر: عليه ٨', [0, 0, 8], [x.row.lateMin, x.pay.lm, x.pay.need]);
+  x = both(D1, { [D1]: rec(D1, '18:30', '22:00') });
+  eq('حضر متأخراً جداً: السجل والمسير يتفقان', ['late', 270, 270], [x.row.cls, x.row.lateMin, x.pay.lm]);
+
+  flexSettings('am');
+  x = both(D1, { [D1]: rec(D1, '10:00', null) });
+  eq('بلا خروج: لا نقص، ونسيان بصمة', ['missing', 0, 0, 1], [x.row.cls, x.row.lateMin, x.pay.lm, x.run.missingOut]);
+  x = both(D1, { [D1]: rec(D1, '17:30', null) });
+  eq('بصمة وحيدة بعد الرابعة: نسيان دخول', ['missingIn', 1, 0], [x.row.cls, x.run.missingIn, x.pay.ded]);
+  x = both(D1, { [D1]: null });
+  eq('بلا بصمة: غياب', ['absent', 1], [x.row.cls, x.run.absentDays]);
+  x = both(D1, { [D1]: rec(D1, '11:30', '19:30') }, [{ id:'p1', type:'permission', status:'approved', employeeUid:'e1',
+    date:D1, category:'تأخير عن الدوام', categoryLabel:'تأخير عن الدوام', permissionKind:'late',
+    startTime:'10:00', endTime:'11:30' }]);
+  eq('استئذان معتمد يغطّي النقص في الاثنين', ['present', 0, 0], [x.row.cls, x.row.lateMin, x.pay.lm]);
+
+  const worked = { [FRI]: rec(FRI, '17:00', '22:00') };
+  x = both(SAT, { ...worked, [SAT]: null });
+  eq('داوم الجمعة وغاب السبت: لا غياب ولا خصم', ['', 'راحة بدل الجمعة', 0, 0, 0],
+     [x.row.cls, x.row.status, x.run.absentDays, x.pay.ded, +x.run.total.toFixed(2)]);
+  eq('ويوم البدل خارج أيام العمل', r0.workDays - 1, x.run.workDays);
+  eq('وخارج نسبة الحضور', attendanceMetrics(buildDailyStatus(CYC, [EMP], [], flexMonth())).eligibleDays - 1,
+     attendanceMetrics(buildDailyStatus(CYC, [EMP], [], flexMonth({ ...worked, [SAT]: null }))).eligibleDays);
+  x = both(SAT, { ...worked, [SAT]: rec(SAT, '15:00', '17:00') });
+  eq('داوم السبت ساعتين: لا نقص عليه', [0, 0], [x.row.lateMin, x.pay.lm]);
+  x = both(SAT, { [SAT]: null });
+  eq('ما داوم الجمعة وغاب السبت: غياب', ['absent', 1], [x.row.cls, x.run.absentDays]);
+
+  const nowAt = (hm) => at(D1, hm);
+  x = both(D1, { [D1]: rec(D1, '11:00', '13:00') }, [], nowAt('19:00'));
+  eq('قبل ما تكمل ساعاته: لا حكم في السجل ولا في المسير', ['present', 0, undefined], [x.row.cls, x.row.lateMin, x.pay]);
+  x = both(D1, { [D1]: rec(D1, '11:00', '19:00') }, [], nowAt('20:01'));
+  eq('وبعدها يُحسب', [60, 60], [x.row.lateMin, x.pay?.lm]);
+
+  flexSettings('am', '2026-06-02', { payroll: { hoursPerDay:8, daysPerMonth:30, graceMinutes:0 } });
+  x = both(D1, { [D1]: rec(D1, '10:30', '19:30') });
+  eq('قبل تاريخ البداية: الحساب الثابت (تأخير بتعويض)', ['late', 30, 30], [x.row.cls, x.row.lateMin, x.pay.lm]);
+  settings();
+}
+
 /* ══════════════════ النتيجة ══════════════════ */
 const sum = document.getElementById('sum');
 sum.className = fail ? 'fail' : 'pass';

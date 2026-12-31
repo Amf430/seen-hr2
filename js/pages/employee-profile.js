@@ -4,6 +4,7 @@ import { refreshUsers } from '../lib/users.js';
 import { recentCyclesList, reqEventDate, contractDaysLeft, AR_DAYS } from '../lib/dates.js';
 import { money, hhmm, hm, fmtDur, p2 } from '../lib/format.js';
 import { fetchMyAttendance, buildDailyStatus, uidsOf } from '../lib/attendance.js';
+import { attendanceFetchRange } from '../lib/flex-shift.js';
 import { computePayroll, payrollConfig } from '../lib/payroll.js';
 import { shiftText } from '../lib/shifts.js';
 import { describeRule } from '../lib/geo.js';
@@ -140,13 +141,14 @@ export async function render(view, token) {
     const cyc = cycles[+dd.value];
     host.innerHTML = '<div class="card"><div class="empty"><span class="spinner"></span> جارٍ الحساب…</div></div>';
     let recs = [], webRecs = [], adjustments = [], run = null;
+    const src = attendanceFetchRange(cyc);
     /* مدير القسم يثبت نطاقه داخل الاستعلام نفسه: القسم + هوية الموظف
        الحالية/السابقة + التاريخ. فلترة القسم بعد القراءة لا تمرّ من Rules. */
     try {
       const loaded = await Promise.all([
         loadRequiredAttendanceSources({
-          physical: () => fetchMyAttendance(cyc, uidsOf(u), 'zkAttendance', u.department || ''),
-          mobile: () => fetchMyAttendance(cyc, uidsOf(u), 'attendance', u.department || '')
+          physical: () => fetchMyAttendance(src, uidsOf(u), 'zkAttendance', u.department || ''),
+          mobile: () => fetchMyAttendance(src, uidsOf(u), 'attendance', u.department || '')
         }),
         /* لقطة المسير تحمل صفوف الشركة كاملة. المدير لا يحتاجها لبطاقات
            الحضور، ولا توجد قراءة جزئية آمنة من مصفوفة rows داخل الوثيقة. */
@@ -186,7 +188,7 @@ export async function render(view, token) {
     const cnt = (k) => rows.filter((r) => r.cls === k).length;
     const pres = cnt('present'), late = cnt('late'), abs = cnt('absent'),
           missOut = cnt('missing'), missIn = cnt('missingIn'), miss = missOut + missIn, lv = cnt('leave');
-    const total = rows.filter((r) => !r.pending).length || 1;
+    const total = rows.filter((r) => !r.pending && !r.restSwap).length || 1;
     const metrics = attendanceMetrics(rows);
     const ins = rows.filter((r) => r.firstIn).map((r) => r.firstIn.getHours() * 60 + r.firstIn.getMinutes());
     const avgIn = ins.length ? Math.round(ins.reduce((a, b) => a + b, 0) / ins.length) : null;
