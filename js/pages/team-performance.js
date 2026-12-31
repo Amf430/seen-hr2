@@ -29,6 +29,7 @@ import { getMe, getUsers, getRequests } from '../lib/state.js';
 import { recentCyclesList, cycleOf } from '../lib/dates.js';
 import { decimalHoursHHMM, hhmm } from '../lib/format.js';
 import { fetchAttendance, buildDailyStatus } from '../lib/attendance.js';
+import { attendanceFetchRange } from '../lib/flex-shift.js';
 import { teamSummaryOf, trendOf, teamExportRows } from '../lib/team-stats.js';
 import { deptCoverageOf, coverageNote } from '../lib/zk-coverage.js';
 import { teamPerfExport } from '../lib/excel.js';
@@ -95,15 +96,16 @@ export async function render(view, token) {
 
     const staff = getUsers().filter((u) => u.role !== 'admin' && u.department === dept);
     let recs, prevRecs, webRecs, prevWebRecs, adjustments;
+    const src = attendanceFetchRange(cyc), prevSrc = attendanceFetchRange(prevCyc);
     try {
       /* ⚠️ الأدمن يقرأ بلا تقييد (قاعدته تسمح)، والمدير مقيَّد بقسمه وإلا
          رُفض استعلامه كاملاً. نمرّر القسم في الحالتين: الأدمن يريده فلتراً،
          والمدير يحتاجه شرطاً. */
       [recs, prevRecs, webRecs, prevWebRecs] = await Promise.all([
-        fetchAttendance(cyc,     'zkAttendance', dept),
-        fetchAttendance(prevCyc, 'zkAttendance', dept),
-        fetchAttendance(cyc,     'attendance', dept),
-        fetchAttendance(prevCyc, 'attendance', dept)
+        fetchAttendance(src,     'zkAttendance', dept),
+        fetchAttendance(prevSrc, 'zkAttendance', dept),
+        fetchAttendance(src,     'attendance', dept),
+        fetchAttendance(prevSrc, 'attendance', dept)
       ]);
       adjustments = await adjustmentsForAttendanceRecords([
         { coll: 'zkAttendance', records: [...recs, ...prevRecs] },

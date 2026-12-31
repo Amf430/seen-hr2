@@ -485,10 +485,10 @@ setSettings(baseSettings({
   departments: [{ name: 'الأمن', shiftPlanId: 'plan_pm' }, { name: 'المالية' }]
 }));
 eq('تُحصى الأقسام والموظفون التابعون للخطة',
-   { depts: 1, employees: 2, deptNames: ['الأمن'] },
+   { depts: 1, employees: 2, deptNames: ['الأمن'], planNames: [] },
    planUsage('plan_pm', [{ shiftPlanId: 'plan_pm' }, { shiftPlanId: 'plan_pm' }, { shiftPlanId: 'x' }]));
 eq('وخطة لا يتبعها أحد تُحصى صفراً',
-   { depts: 0, employees: 0, deptNames: [] }, planUsage('plan_none', []));
+   { depts: 0, employees: 0, deptNames: [], planNames: [] }, planUsage('plan_none', []));
 
 /* ═════════════ ١١. نافذة تسجيل الحضور وقفلها (المرحلة ١) ═════════════
 

@@ -6,6 +6,7 @@ import { refreshUsers } from '../lib/users.js';
 import { recentCyclesList, ymd, AR_DAYS } from '../lib/dates.js';
 import { fmtDur, hm, fmtDT, fmtDist, tsToDate, decimalHoursHHMM } from '../lib/format.js';
 import { fetchAttendance, buildDailyStatus } from '../lib/attendance.js';
+import { attendanceFetchRange } from '../lib/flex-shift.js';
 import { attendanceExport } from '../lib/excel.js';
 import { locCell, openDayDetail, openSessionDetail } from '../components/location-view.js';
 import {
@@ -141,8 +142,9 @@ export async function render(view, token) {
     if (ddStat.value) rows = rows.filter((r) => r.cls === ddStat.value);
     return rows.filter((r) => matchQ(r.u.name, r.u.empId));
   }
-  function sessRows() {
-    let rows = sourceSessionRows(recs);
+  function sessRows(cyc) {
+    /* يوم الجمعة السابق للدورة يُجلب لحساب بدل الراحة وحده، ولا يُعرض هنا */
+    let rows = sourceSessionRows(recs).filter((x) => x.r.date >= ymd(cyc.start));
     if (ddEmp.value)  rows = rows.filter((x) => x.uid === ddEmp.value);
     if (inDate.value) rows = rows.filter((x) => x.r.date === inDate.value);
     return rows.filter((x) => matchQ(x.r.employeeName, x.r.employeeEmpId));
@@ -157,7 +159,8 @@ export async function render(view, token) {
         await refreshUsers();
         /* ⚠️ المصدران معاً أو لا شيء: سقوط أحدهما وحده يحوّل أيام حاضرة إلى
            غياب في سجل يبدو كاملاً. */
-        const [physical, mobile] = await Promise.all(PUNCH_COLLS.map((coll) => fetchAttendance(cyc, coll)));
+        const src = attendanceFetchRange(cyc);
+        const [physical, mobile] = await Promise.all(PUNCH_COLLS.map((coll) => fetchAttendance(src, coll)));
         let adjs = [];
         adjustmentsUnavailable = false;
         /* ── التصحيحات تُقرأ فوق الأصل ──
@@ -166,7 +169,7 @@ export async function render(view, token) {
            حالها — فيظنّ أن الحفظ فشل ويكرّره. المسير كان الشاشة الوحيدة
            التي تطبّقها (payroll.js). */
         try {
-          adjs = await adjustmentsInRange(ymd(cyc.start), ymd(cyc.end));
+          adjs = await adjustmentsInRange(ymd(src.start), ymd(src.end));
         } catch (e) {
           console.error('adjustments', e);
           adjustmentsUnavailable = true;
@@ -194,7 +197,7 @@ export async function render(view, token) {
     }
     const isDaily = ddMode.value === 'daily';
     ddStat.disabled = !isDaily;
-    const rows = isDaily ? dailyRows(cyc) : sessRows();
+    const rows = isDaily ? dailyRows(cyc) : sessRows(cyc);
 
     const c = card('');
     const canExport = attendanceExportAvailable({

@@ -2,7 +2,7 @@ import { el, esc, uid, toast, openModal, confirmAction } from '../../lib/dom.js'
 import { getSettings, getUsers } from '../../lib/state.js';
 import { saveSettings } from '../../lib/settings.js';
 import { AR_DAYS, ymd } from '../../lib/dates.js';
-import { shiftPlansOf, planUsage, shiftText, DEFAULT_PLAN_ID } from '../../lib/shifts.js';
+import { shiftPlansOf, planUsage, planById, shiftText, isFlexPlan, DEFAULT_PLAN_ID } from '../../lib/shifts.js';
 import { card, empty, tableWrap, button, sectionHead, callout } from '../../lib/ui.js';
 
 /* ═══ جدول الأيام السبعة — مصدر واحد ═══
@@ -48,6 +48,13 @@ function planSummary(plan) {
   return `${work.length} أيام عمل · ${same ? shiftText(first) : 'أوقات مختلطة'}`;
 }
 
+/* المرونة في سطر — الأدمن يراجعها من الجدول بلا فتح كل خطة */
+function flexSummary(p) {
+  const { from, earlyBefore, earlyPlanId } = p.flex;
+  const ep = earlyBefore && planById(earlyPlanId);
+  return `مرن من ${from}` + (ep ? ` · من يحضر قبل ${earlyBefore} على «${ep.name}»` : '');
+}
+
 /* ═══════════════════════ بطاقة خطط الشفتات ═══════════════════════
 
    الطلب: «أضيف أكثر من شفت وأحدّد أقسام معيّنة أو أشخاص معيّنين يداومون
@@ -89,9 +96,10 @@ function shiftPlansCard() {
       const isDefault = S.defaultShiftPlanId === p.id;
       const tr = el('tr', '');
       tr.innerHTML = `
-        <td><b>${esc(p.name)}</b>${isDefault ? ' <span class="tag">الافتراضية</span>' : ''}</td>
-        <td class="cell-sub">${esc(planSummary(p))}</td>
-        <td class="num cell-sub">${p.checkInCutoff ? esc(p.checkInCutoff) : 'نهاية الوردية'}</td>
+        <td><b>${esc(p.name)}</b>${isDefault ? ' <span class="tag">الافتراضية</span>' : ''}${
+          isFlexPlan(p) ? ' <span class="tag">مرن</span>' : ''}</td>
+        <td><span class="cell-sub">${esc(planSummary(p))}${isFlexPlan(p) ? `<br>${esc(flexSummary(p))}` : ''}</span></td>
+        <td class="num"><span class="cell-sub">${p.checkInCutoff ? esc(p.checkInCutoff) : 'نهاية الوردية'}</span></td>
         <td class="num">${use.depts ? `${use.depts} قسم` : ''}${use.depts && use.employees ? ' · ' : ''}${
           use.employees ? `${use.employees} موظف` : ''}${!use.depts && !use.employees ? '<span class="cell-sub">لا أحد</span>' : ''}</td>
         <td><span class="pill pill--dot ${p.active !== false ? 'active' : 'suspended'}">${
@@ -139,6 +147,8 @@ function shiftPlansCard() {
 function openPlan(p, after) {
   const S = getSettings();
   const isEdit = !!p;
+  const flex = p?.flex || null;
+  const others = shiftPlansOf().filter((x) => !x.synthetic && x.id !== p?.id && x.active !== false);
   const m = openModal(`
     <h3>${isEdit ? 'تعديل خطة' : 'خطة شفت جديدة'}</h3>
     <div class="field">
@@ -151,6 +161,28 @@ function openPlan(p, after) {
       <input id="pCut" type="time" value="${esc(p?.checkInCutoff || '')}">
       <div class="help">اتركه فارغاً ليُقفل الحضور عند نهاية الوردية. تسجيل الانصراف لا يُقفل أبداً.</div>
     </div>
+    <div class="field">
+      <label class="checkbox"><input type="checkbox" id="pFlex"${flex ? ' checked' : ''}> دوام مرن — يُحسب بالساعات</label>
+      <div class="help">اليوم من أول بصمة إلى آخر بصمة، والمطلوب عدد ساعات الوردية أعلاه. لا تأخير على وقت الدخول،
+        والنقص عن الساعات هو اللي ينخصم. ومن داوم يوم راحته فاليوم اللي بعده بدل عنه.</div>
+    </div>
+    <div id="pFlexBox"${flex ? '' : ' hidden'}>
+      <div class="field">
+        <label for="pFlexFrom">يبدأ الدوام المرن من تاريخ *</label>
+        <input id="pFlexFrom" type="date" value="${esc(flex?.from || '')}">
+        <div class="help">الأيام قبله تبقى على حسابها القديم. لا تختر تاريخاً داخل شهر صُرفت رواتبه.</div>
+      </div>
+      <div class="field">
+        <label for="pFlexPlan">من يحضر الصبح يُحسب على خطة (اختياري)</label>
+        <select id="pFlexPlan"><option value="">— لا، يبقى على هذه الخطة —</option>${others.map((x) =>
+          `<option value="${esc(x.id)}"${flex?.earlyPlanId === x.id ? ' selected' : ''}>${esc(x.name)}</option>`).join('')}</select>
+        <div class="help">للخطة المسائية: من أسبوعه مسائي وحضر الصبح، عليه ساعات الخطة الصباحية.</div>
+      </div>
+      <div class="field">
+        <label for="pFlexBefore">الصبح يعني أول بصمة قبل</label>
+        <input id="pFlexBefore" type="time" value="${esc(flex?.earlyBefore || '12:00')}">
+      </div>
+    </div>
     <div class="err" id="pErr"></div>
     <div class="row">
       <button class="btn ghost" id="pCancel">إلغاء</button>
@@ -158,6 +190,7 @@ function openPlan(p, after) {
     </div>`);
 
   m.$('#pCancel').onclick = m.close;
+  m.$('#pFlex').onchange = () => { m.$('#pFlexBox').hidden = !m.$('#pFlex').checked; };
   m.$('#pOk').onclick = async () => {
     const err = m.$('#pErr'); err.textContent = '';
     const name = m.$('#pName').value.trim();
@@ -168,10 +201,24 @@ function openPlan(p, after) {
     const days = readDayTable(m.$('#pDays'), 'p');
     const cutoff = m.$('#pCut').value || '';
 
+    /* ⚠️ التاريخ إلزامي بلا قيمة جاهزة: خطأ فيه يعيد حساب شهر انصرف راتبه،
+       فيختاره الأدمن بنفسه ولا يمرّ عليه تلقائياً. */
+    let nextFlex = null;
+    if (m.$('#pFlex').checked) {
+      const from = m.$('#pFlexFrom').value, earlyPlanId = m.$('#pFlexPlan').value;
+      const earlyBefore = m.$('#pFlexBefore').value;
+      if (!from) { err.textContent = 'اختر تاريخ بداية الدوام المرن'; return; }
+      if (earlyPlanId && !earlyBefore) { err.textContent = 'حدّد الساعة اللي قبلها يُعتبر صباحي'; return; }
+      nextFlex = { from, ...(earlyPlanId ? { earlyPlanId, earlyBefore } : {}) };
+    }
+
     /* أول خطة تُحفظ تُنشئ المصفوفة، والشكل القديم يبقى كما هو بلا حذف */
     S.shiftPlans = Array.isArray(S.shiftPlans) ? S.shiftPlans : [];
-    if (isEdit) Object.assign(p, { name, days, checkInCutoff: cutoff });
-    else S.shiftPlans.push({ id: 'plan_' + uid(), name, days, checkInCutoff: cutoff, active: true });
+    if (isEdit) {
+      Object.assign(p, { name, days, checkInCutoff: cutoff });
+      if (nextFlex) p.flex = nextFlex; else delete p.flex;
+    } else S.shiftPlans.push({ id: 'plan_' + uid(), name, days, checkInCutoff: cutoff, active: true,
+      ...(nextFlex ? { flex: nextFlex } : {}) });
     if (!S.defaultShiftPlanId) S.defaultShiftPlanId = S.shiftPlans[0].id;
 
     await saveSettings(['shiftPlans', 'defaultShiftPlanId']);
@@ -202,6 +249,12 @@ async function removePlan(p, after) {
         use.depts && use.employees ? ' و' : ''}${use.employees ? `<b>${use.employees}</b> موظف` : ''}.
         <br><br>انقلهم إلى خطة أخرى أولاً. الحذف الآن يسقطهم على الخطة الافتراضية بأوقات مختلفة،
         فيظهرون متأخرين صباح الغد بلا سبب ظاهر.`);
+    return;
+  }
+  if (use.planNames.length) {
+    blockedModal('لا يمكن حذف الخطة',
+      `خطة <b>${esc(use.planNames.join('، '))}</b> المرنة تحسب عليها من يحضر الصبح.
+        <br><br>عدّل تلك الخطة أولاً، ثم احذف هذه.`);
     return;
   }
   if (S.defaultShiftPlanId === p.id) {

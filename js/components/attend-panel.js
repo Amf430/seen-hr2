@@ -17,7 +17,7 @@ import { el, esc, toast } from '../lib/dom.js';
 import { icon } from '../lib/icons.js';
 import { getMe, getSettings } from '../lib/state.js';
 import { ymdKsa, AR_DAYS } from '../lib/dates.js';
-import { fmtDate, fmtDur, hm, p2, fmtDist } from '../lib/format.js';
+import { fmtDate, fmtDur, hm, p2, fmtDist, tsToDate } from '../lib/format.js';
 import { sessionsOf, workedSecs } from '../lib/attendance.js';
 import { shiftLabelOf, checkInAllowed, myShiftToday, attendButtonState } from '../lib/shifts.js';
 import { getPosition, geoRuleFor, nearestBranch, activeBranches, REMOTE_BRANCH_ID, REMOTE_LABEL } from '../lib/geo.js';
@@ -171,6 +171,9 @@ export function attendPanel(view) {
   const zkOnly = () => zkSessions().length > 0 && sessionsOf(todayDoc).length === 0;
   const zkOpen = () => zkOnly() && zkSessions().some((s) => !s.out);
   const zkFirstIn = () => { const ss = zkSessions(); return ss.length ? ss[0].in : null; };
+  /* أول دخول من المصدرين — منه تُحسب نهاية يوم الدوام المرن */
+  const firstInToday = () => [zkFirstIn(), sessionsOf(todayDoc)[0]?.in]
+    .map(tsToDate).filter(Boolean).sort((a, b) => a - b)[0] || null;
 
   function paintTimer() {
     const ss = sessionsOf(todayDoc);
@@ -340,7 +343,7 @@ export function attendPanel(view) {
     paintTimer(); paintBtn();
     /* الفحص كل ثانية رخيص: يخرج فوراً ما لم تكن هناك جلسة مفتوحة، ولا يُطلق
        التنبيه إلا مرة واحدة في اليوم بفضل الحارس في reminders.js. */
-    checkCheckoutReminder(isOpen());
+    checkCheckoutReminder(isOpen(), firstInToday());
   };
   tick();
   setPageInterval(tick, 1000);

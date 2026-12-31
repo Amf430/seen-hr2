@@ -7,8 +7,8 @@ import { fmtDur, hm } from '../lib/format.js';
 import { sessionsOf, workedSecs, dayBounds, fetchMyAttendance, uidsOf } from '../lib/attendance.js';
 import { adjustmentsForUsers, adjustedUnifiedAttendance } from '../lib/adjustments.js';
 import { dayPunches, punchPlace } from '../lib/attendance-sources.js';
-import { permissionWorkTime } from '../lib/permission-work-time.js';
-import { resolveShift, shiftWindowFor } from '../lib/shifts.js';
+import { resolveShift } from '../lib/shifts.js';
+import { shiftForPunch, dayWindow, dayWorkTime } from '../lib/flex-shift.js';
 import { isStale } from '../lib/nav.js';
 import { tableWrap, empty, pageHead, statCard } from '../lib/ui.js';
 import { attendancePresentation } from '../lib/attendance-presentation.js';
@@ -24,16 +24,16 @@ export function dayWork(rec, deptName, emp, requests) {
   const sessions = sessionsOf(rec);
   const d  = new Date(rec.date + 'T00:00:00');
   if (isNaN(d)) return { secs: workedSecs(sessions).secs };
-  const sh = resolveShift(rec.date, d.getDay(), deptName, emp);
-  const w  = shiftWindowFor(d, sh);
+  const { firstIn, lastOut } = dayBounds(sessions);
+  const sh = shiftForPunch(d, resolveShift(rec.date, d.getDay(), deptName, emp), firstIn);
+  const w  = dayWindow(d, sh, firstIn);
   /* خط الأساس هنا يبقى مجموع الجلسات كما كان؛ لا نبدّله إلى span.
      الاستئذان يضيف فترته فقط، وMid المعتمد هو وحده الذي يطلب اتحاد الجلسات. */
   const rawSecs = workedSecs(sessions, w ? w.end.getTime() : null).secs;
-  const { firstIn, lastOut } = dayBounds(sessions);
-  const effect = permissionWorkTime({
+  const effect = dayWorkTime({
+    base: d, shift: sh, window: w,
     requests, employee: emp, dateStr: rec.date, sessions, firstIn, lastOut,
-    baseSecs: rawSecs, shiftStart: w ? w.start : null, shiftEnd: w ? w.end : null,
-    lateGraceMinutes: 0
+    baseSecs: rawSecs, lateGraceMinutes: 0
   });
   return { secs: lastOut ? effect.effectiveSecs : rawSecs, effect,
     shiftStart: w ? w.start : null, shiftEnd: w ? w.end : null };

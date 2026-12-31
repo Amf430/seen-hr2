@@ -1,9 +1,10 @@
 import { el, esc, toast } from '../lib/dom.js';
 import { getRequests, getUsers } from '../lib/state.js';
 import { refreshUsers } from '../lib/users.js';
-import { cycleOf, ymdKsa } from '../lib/dates.js';
+import { cycleOf, ymd, ymdKsa } from '../lib/dates.js';
 import { hm } from '../lib/format.js';
 import { fetchAttendance, buildDailyStatus } from '../lib/attendance.js';
+import { attendanceFetchRange } from '../lib/flex-shift.js';
 import { adjustmentsInRange, adjustedPayrollAttendance } from '../lib/adjustments.js';
 import {
   ATTENDANCE_REPORT_SOURCE, attendanceReportRows, reportPayrollSource
@@ -161,12 +162,13 @@ export async function render(view, token) {
       await refreshUsers();
       const users = getUsers();
       const range = rangeOf(fromDate.value, toDate.value);
+      const src = attendanceFetchRange(range);
       const wantsDevice = source.value !== ATTENDANCE_REPORT_SOURCE.MOBILE;
       const wantsMobile = source.value !== ATTENDANCE_REPORT_SOURCE.DEVICE;
       const [physicalRaw, mobileRaw, adjustments] = await Promise.all([
-        wantsDevice ? fetchAttendance(range, 'zkAttendance') : Promise.resolve([]),
-        wantsMobile ? fetchAttendance(range, 'attendance') : Promise.resolve([]),
-        adjustmentsInRange(fromDate.value, toDate.value)
+        wantsDevice ? fetchAttendance(src, 'zkAttendance') : Promise.resolve([]),
+        wantsMobile ? fetchAttendance(src, 'attendance') : Promise.resolve([]),
+        adjustmentsInRange(ymd(src.start), toDate.value)
       ]);
       if (isStale(token)) return;
       const physical = sourceTagged(physicalRaw, 'zkAttendance');
