@@ -25,6 +25,7 @@ import { getMe, getRequests } from '../lib/state.js';
 import { recentCyclesList, AR_DAYS, ymdKsa } from '../lib/dates.js';
 import { hhmm, hm, fmtDur } from '../lib/format.js';
 import { fetchMyAttendance, buildDailyStatus, uidsOf } from '../lib/attendance.js';
+import { attendanceFetchRange } from '../lib/flex-shift.js';
 import { isStale, go, rerender } from '../lib/nav.js';
 import { PERM_BACKDATE_DAYS, fixCountInCycle,
          FIX_WINDOW_DAYS, FIX_MAX_PER_CYCLE,
@@ -66,11 +67,12 @@ export async function render(view, token) {
     host.innerHTML = '<div class="card"><div class="empty"><span class="spinner"></span> جارٍ الحساب…</div></div>';
 
     let recs = [], webRecs = [], adjustments = [];
+    const src = attendanceFetchRange(cyc);
     try {
       [recs, webRecs, adjustments] = await Promise.all([
-        fetchMyAttendance(cyc, uidsOf(me), 'zkAttendance'),
-        fetchMyAttendance(cyc, uidsOf(me), 'attendance'),
-        fetchAdjustmentsForUsers([me], ymdKsa(cyc.start), ymdKsa(cyc.end))
+        fetchMyAttendance(src, uidsOf(me), 'zkAttendance'),
+        fetchMyAttendance(src, uidsOf(me), 'attendance'),
+        fetchAdjustmentsForUsers([me], ymdKsa(src.start), ymdKsa(src.end))
       ]);
     }
     catch (e) {
@@ -95,7 +97,7 @@ export async function render(view, token) {
     const cnt = (k) => rows.filter((r) => r.cls === k).length;
     const pres = cnt('present'), late = cnt('late'), abs = cnt('absent'),
           miss = cnt('missing'), missIn = cnt('missingIn'), lv = cnt('leave');
-    const total = rows.filter((r) => !r.pending).length;
+    const total = rows.filter((r) => !r.pending && !r.restSwap).length;
     const metrics = attendanceMetrics(rows);
     const distribution = attendanceDistribution(rows).counts;
     const lateMin = rows.reduce((a, r) => a + (r.lateMin || 0), 0);

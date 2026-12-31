@@ -169,6 +169,9 @@ function openDeptRotation(d, after) {
     <div class="field"><label for="rtWeek">أسبوع البداية</label>
       <input type="date" id="rtWeek" value="${esc(r.startWeek || weekStartOf(ymdKsa()))}">
       <div class="help">يُضبط على أحد ذاك الأسبوع. الأيام قبله تبقى على حسابها القديم.</div></div>
+    <div class="field"><label for="rtFrom">أول يوم تعمل فيه الدورة (اختياري)</label>
+      <input type="date" id="rtFrom" value="${esc(r.from || '')}">
+      <div class="help">إذا كان أسبوع البداية يبدأ قبل ٢٦ الشهر، اكتب ٢٦ هنا عشان ما يتغيّر حساب شهر سابق.</div></div>
     <!-- ⚠️ قائمة لا جدول: جسم النافذة flex عمودي، و.table-wrap فيه overflow
          مخفي فينضغط ويقصّ الصفوف — قسم فيه أكثر من ثلاثة موظفين ما يقدر الأدمن
          يوصل لبقيّتهم. والجدول أعرض من النافذة فتنقصّ القائمة يساراً. -->
@@ -191,6 +194,7 @@ function openDeptRotation(d, after) {
   m.$('#rtOk').onclick = async () => {
     const planA = m.$('#rtA').value, planB = m.$('#rtB').value;
     const startWeek = weekStartOf(m.$('#rtWeek').value);
+    const from = m.$('#rtFrom').value;
     const next = {};
     m.modal.querySelectorAll('.rtTeam').forEach((sel) => {
       const u = staff.find((x) => x.id === sel.dataset.uid);
@@ -200,10 +204,11 @@ function openDeptRotation(d, after) {
     const err = !planA || !planB ? 'اختر الخطتين'
       : planA === planB ? 'الخطتان لازم تختلفان'
       : !startWeek ? 'اختر أسبوع البداية'
+      : from && from < startWeek ? 'أول يوم للدورة قبل أسبوع البداية'
       : !Object.values(next).some((x) => x.team === 'A') || !Object.values(next).some((x) => x.team === 'B')
         ? 'وزّع موظفاً واحداً على الأقل في كل فريق' : '';
     if (err) { m.$('#rtErr').textContent = err; return; }
-    d.rotation = { planA, planB, startWeek, members: next };
+    d.rotation = { planA, planB, startWeek, members: next, ...(from ? { from } : {}) };
     await saveSettings(['departments']);
     m.close(); after(); toast('حُفظت الدورة', 'ok');
   };

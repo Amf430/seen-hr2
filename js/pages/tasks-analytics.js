@@ -19,6 +19,7 @@ import { allTasks } from '../lib/tasks.js';
 import { taskAnalytics, analyticsBy } from '../lib/task-flow.js';
 import { barList } from '../lib/charts.js';
 import { fetchAttendance, buildDailyStatus } from '../lib/attendance.js';
+import { attendanceFetchRange } from '../lib/flex-shift.js';
 import { teamSummaryOf } from '../lib/team-stats.js';
 import { isStale } from '../lib/nav.js';
 import { card, tableWrap, sectionHead, loading, callout, pageHead, statCard } from '../lib/ui.js';
@@ -39,11 +40,12 @@ export async function render(view, token) {
 
   const staff = getUsers().filter((u) => u.role !== 'admin');
   let tasks, zk, web, adjustments;
+  const src = attendanceFetchRange(cyc);
   try {
     [tasks, zk, web, adjustments] = await Promise.all([
-      allTasks(), fetchAttendance(cyc, 'zkAttendance'),
-      fetchAttendance(cyc, 'attendance'),
-      adjustmentsInRange(ymdKsa(cyc.start), ymdKsa(cyc.end))
+      allTasks(), fetchAttendance(src, 'zkAttendance'),
+      fetchAttendance(src, 'attendance'),
+      adjustmentsInRange(ymdKsa(src.start), ymdKsa(src.end))
     ]);
   } catch (e) {
     console.error('tasks-analytics', e);

@@ -8,6 +8,8 @@
      • اليوم الجاري = لا يُحسب قبل نهاية ورديته
      • إجازة مدفوعة = بلا خصم · إجازة بدون راتب = خصم يوم
      • فترة استئذان معتمدة = معفاة من الخصم بلا تكرار مع وقت العمل
+     • دوام مرن     = النقص عن ساعات الوردية من أول بصمة لآخرها، بدل التأخير
+     • بدل راحة     = من داوم راحة خطته المرنة، فاليوم بعدها بلا غياب ولا نقص
      • المصدر       = يحدّده payroll.attendanceSource؛ غيابه يعني الجهاز والجوال معاً
 
    ⚠️⚠️ قلب computePayroll منقول من النسخة القديمة. اختيار المصدر يتم قبل
@@ -17,10 +19,11 @@
 
 import { getSettings } from './state.js';
 import { ymd } from './dates.js';
-import { resolveShift, shiftHours, shiftWindowFor, checkInWindow, compensableMin, lateGraceMin } from './shifts.js';
+import { resolveShift, shiftHours, checkInWindow, compensableMin, lateGraceMin } from './shifts.js';
+import { shiftForPunch, dayWindow, dayWorkTime, restWorkedBefore } from './flex-shift.js';
 import { sessionsOf, readDay, recFor, permissionAuditNote } from './attendance.js';
 import { requestBelongsToEmployee } from './permission-link.js';
-import { permissionWorkTime, permissionIntervalsLabel } from './permission-work-time.js';
+import { permissionIntervalsLabel } from './permission-work-time.js';
 import { missingPunchPenaltyState } from './attendance-pipeline.js';
 
 /* نسخة قواعد الحساب، وتُحفظ مع كل مسير معتمد. ارفعها مع أي تغيير يحرّك رقماً.
@@ -82,25 +85,13 @@ export function computePayroll(cyc, users, requests, recs, opts = {}) {
       /* ⚠️ المعامل الرابع (وثيقة الموظف) يجعل خطة شفته الخاصة تُطبَّق على
          مسيره هو. موظف بلا shiftPlanId لا يتغيّر عليه شيء إطلاقاً — وهذا
          حال كل الموظفين حتى يُسند الأدمن أول خطة. */
-      const sh = resolveShift(dateStr, dow, u.department, u);
-      if (!sh || sh.type === 'off') continue;
-      const win = shiftWindowFor(d, sh);
-      /* ⚠️ اليوم الجاري لا يُحسب قبل نهاية ورديته: كان المسير يخصم يوم غياب
-         كاملاً من الساعة ٨ صباحاً على من دوامه يبدأ ٩. */
-      if (win && now < win.end) continue;
-      const need = shiftHours(sh);
-      workDays++; reqH += need;
-
-      const leave = requests.find((r) => r.type === 'leave' && r.status === 'approved' &&
-        requestBelongsToEmployee(r, u) && r.startDate <= dateStr && r.endDate >= dateStr);
-      if (leave) {
-        if (isUnpaidLeave(leave)) {
-          unpaidDays++;
-          details.push({ dateStr, dow, status: 'إجازة بدون راتب', lm: 0, em: 0, ded: dayRate, need });
-        } else {
-          paidLeaveDays++; workH += need;
-          details.push({ dateStr, dow, status: 'إجازة مدفوعة — ' + (leave.categoryLabel || ''), lm: 0, em: 0, ded: 0, need });
-        }
+      const planned = resolveShift(dateStr, dow, u.department, u);
+      if (!planned || planned.type === 'off') continue;
+      /* داوم راحته المرنة أمس: اليوم بدل عنها. يُكتب في التفصيل بصفر ولا
+         يُعدّ يوم عمل — مثل يوم الراحة، والأدمن يرى سببه. */
+      const restSwap = restWorkedBefore(d, planned, (ds) => sessionsOf(recFor(recMap, u, ds)));
+      if (restSwap) {
+        details.push({ dateStr, dow, status: 'راحة بدل ' + restSwap, lm: 0, em: 0, ded: 0, need: 0 });
         continue;
       }
 
@@ -123,10 +114,36 @@ export function computePayroll(cyc, users, requests, recs, opts = {}) {
          مسجّل يبقى متأخراً بلا خصم معتمد. انظر readDay. */
       const { firstIn, lastOut, spanSecs } = readDay(ss, {
         missedCheckIn: rec?.missedCheckIn === true,
-        gate: checkInWindow(d, sh), now,
+        gate: checkInWindow(d, planned), now,
         strictWindow: penalty.byField.in > 0
       });
-      const permissionEffect = permissionWorkTime({
+      /* ⚠️ البصمات تُقرأ قبل نهاية اليوم لا بعدها: المرن نهايةُ يومه من أول
+         بصمة. الوردية الثابتة لا تتأثر — نهايتها من الخطة كما كانت. */
+      const sh = shiftForPunch(d, planned, firstIn);
+      const win = dayWindow(d, sh, firstIn);
+      /* ⚠️ اليوم الجاري لا يُحسب قبل نهاية ورديته: كان المسير يخصم يوم غياب
+         كاملاً من الساعة ٨ صباحاً على من دوامه يبدأ ٩. */
+      if (win && now < win.end) continue;
+      const need = shiftHours(sh);
+      workDays++; reqH += need;
+
+      const leave = requests.find((r) => r.type === 'leave' && r.status === 'approved' &&
+        requestBelongsToEmployee(r, u) && r.startDate <= dateStr && r.endDate >= dateStr);
+      if (leave) {
+        if (isUnpaidLeave(leave)) {
+          unpaidDays++;
+          details.push({ dateStr, dow, status: 'إجازة بدون راتب', lm: 0, em: 0, ded: dayRate, need });
+        } else {
+          paidLeaveDays++; workH += need;
+          details.push({ dateStr, dow, status: 'إجازة مدفوعة — ' + (leave.categoryLabel || ''), lm: 0, em: 0, ded: 0, need });
+        }
+        continue;
+      }
+
+      const permissionEffect = dayWorkTime({
+        base: d,
+        shift: sh,
+        window: win,
         requests,
         employee: u,
         dateStr,
@@ -134,8 +151,6 @@ export function computePayroll(cyc, users, requests, recs, opts = {}) {
         firstIn,
         lastOut,
         baseSecs: spanSecs,
-        shiftStart: win ? win.start : null,
-        shiftEnd: win ? win.end : null,
         lateGraceMinutes: cfg.graceMinutes || 0
       });
 
@@ -200,7 +215,7 @@ export function computePayroll(cyc, users, requests, recs, opts = {}) {
       const { ded, capped } = chargeDay(lm + em + gm + penaltyMin);
       const permissionNote = permissionAuditNote(permissionEffect, firstIn, lastOut);
       details.push({ dateStr, dow,
-                     status: flag || (lm > 0 ? 'متأخر' : (cm > 0 ? 'حاضر — عُوِّض التأخير' : 'حاضر')),
+                     status: flag || (lm > 0 ? (sh.flex ? 'ناقص ساعات' : 'متأخر') : (cm > 0 ? 'حاضر — عُوِّض التأخير' : 'حاضر')),
                      lm, em, gm, ex, cm, pm: penaltyMin, ded, need,
                      in: firstIn, out: lastOut, effectiveOut: permissionEffect.effectiveOut,
                      actualSecs: lastOut ? permissionEffect.actualSecs : 0,

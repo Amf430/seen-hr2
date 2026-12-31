@@ -62,6 +62,13 @@ eq('B الأسبوع الثاني على planA', 'plan_am', rotationPlanIdOn(sal
 eq('A الأسبوع الثالث يرجع planA', 'plan_am', rotationPlanIdOn(sales, emp('a1'), '2026-12-21'));
 eq('تبديل يقلب الفريق', 'plan_pm', rotationPlanIdOn(sales, emp('a1'), '2026-12-07', true));
 eq('قبل البداية لا خطة', '', rotationPlanIdOn(sales, emp('a1'), '2026-12-03'));
+/* أول يوم للدورة وسط أسبوع البداية: دورة الرواتب تبدأ ٢٦ والأسبوع الأحد */
+const midWeek = { ...sales, rotation: { ...rotation, from: '2026-12-09' } };
+eq('قبل أول يوم للدورة لا خطة ولو في أسبوع البداية', '', rotationPlanIdOn(midWeek, emp('a1'), '2026-12-08'));
+eq('ومن أول يوم تعمل', 'plan_am', rotationPlanIdOn(midWeek, emp('a1'), '2026-12-09'));
+eq('وعدّ الأسابيع من أسبوع البداية لا من أول يوم', 'plan_pm', rotationPlanIdOn(midWeek, emp('a1'), '2026-12-13'));
+eq('from غير صالح كأنه غير موجود', 'plan_am',
+  rotationPlanIdOn({ ...sales, rotation: { ...rotation, from: 'x' } }, emp('a1'), '2026-12-07'));
 
 console.log('\n── resolveShift ──');
 eq('عضو A أسبوع البداية → صباحي من الدورة', 'rotation:09:00', sh('2026-12-07', emp('a1')));

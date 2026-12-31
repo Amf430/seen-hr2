@@ -6,7 +6,7 @@
    تُعرَّف الدورة مرّة واحدة على القسم، والأسبوع يحدّد مَن على أيّ خطة.
 
    الشكل (settings/config.departments[i].rotation — الأدمن وحده يكتبه):
-     { planA, planB, startWeek: 'YYYY-MM-DD' (أحد),
+     { planA, planB, startWeek: 'YYYY-MM-DD' (أحد), from?: 'YYYY-MM-DD',
        members: { [uid]: { team: 'A'|'B', name } } }
 
    أسبوع startWeek: فريق A على planA وفريق B على planB، والأسبوع الذي يليه
@@ -86,6 +86,10 @@ export function effectiveTeamOn(dept, emp, dateStr, swapped = false) {
 /* معرّف الخطة التي يعمل عليها الموظف ذلك اليوم، أو '' لو لا دورة تخصّه. */
 export function rotationPlanIdOn(dept, emp, dateStr, swapped = false) {
   const r = rotationOf(dept);
+  /* ⚠️ from أول يوم تعمل فيه الدورة فعلاً، وقد يقع وسط أسبوع البداية: دورة
+     الرواتب تبدأ ٢٦ والأسبوع يبدأ الأحد، فبلا هذا الحدّ تغيّر الدورةُ أيام
+     ٢٢–٢٥ وهي من شهر صُرف. غيابه = من أول أسبوع البداية كما كان. */
+  if (r && YMD.test(r.from || '') && dateStr < r.from) return '';
   const idx = r ? rotationWeekIndex(r.startWeek, dateStr) : null;
   const team = effectiveTeamOn(dept, emp, dateStr, swapped);
   if (idx === null || !team) return '';

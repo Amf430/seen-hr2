@@ -25,7 +25,7 @@
 
 import { getMe } from './state.js';
 import { myShiftToday } from './shifts.js';
-import { shiftWindowFor } from './shifts.js';
+import { shiftForPunch, dayWindow } from './flex-shift.js';
 
 /* دقائق بعد نهاية الوردية يُطلق عندها التذكير — قبل عتبة «نسيان البصمة»
    (١٢٠ دقيقة في shifts.js) بوقت كافٍ ليتصرّف الموظف. */
@@ -66,16 +66,19 @@ const markSent    = (kind) => { try { localStorage.setItem(sentKey(kind), '1'); 
    يُستدعى من مؤقّت شاشة الحضور، فيعيش ويموت مع الصفحة عبر lifecycle.js.
 
    `isOpen` تُمرَّر من المنادي لأنه يملك اللقطة اللحظية للسجل — قراءتها من
-   هنا تعني استعلاماً إضافياً كل دقيقة بلا داعٍ. */
-export function checkCheckoutReminder(isOpen) {
+   هنا تعني استعلاماً إضافياً كل دقيقة بلا داعٍ.
+
+   `firstIn` أول بصمة اليوم: نهاية دوام المرن تُحسب منها، وتذكيره على نهاية
+   وردية الخطة يطلب منه الانصراف قبل أن يكمل ساعاته. */
+export function checkCheckoutReminder(isOpen, firstIn = null) {
   if (!isOpen || alreadySent('out')) return;
   const now = new Date();
-  const w = shiftWindowFor(now, myShiftToday(now));
+  const w = dayWindow(now, shiftForPunch(now, myShiftToday(now), firstIn), firstIn);
   if (!w) return;
   if (now < new Date(w.end.getTime() + REMIND_AFTER_END_MIN * 60000)) return;
 
   const ok = fire('لم تسجّل انصرافك بعد',
-    'انتهت وردية اليوم وجلستك ما زالت مفتوحة. افتح النظام وسجّل انصرافك حتى لا يُحتسب اليوم «نسيان بصمة».',
+    'انتهى دوام اليوم وجلستك ما زالت مفتوحة. افتح النظام وسجّل انصرافك حتى لا يُحتسب اليوم «نسيان بصمة».',
     'seen-checkout');
   if (ok) markSent('out');
 }

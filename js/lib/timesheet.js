@@ -50,7 +50,9 @@ export function cycleGridOf(rows, startYmd, endYmd, todayYmd = '', isOff = null)
   for (const d = new Date(start); d <= end; d.setDate(d.getDate() + 1)) {
     const date = `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())}`;
     const r = byDate.get(date);
-    const off = !r && typeof isOff === 'function' && !!isOff(date, d.getDay());
+    /* بدل الراحة له صفّ (بملاحظته) لكنه يوم راحة في الشبكة لا يوم بلا سجل */
+    const off = r ? r.restSwap === true
+      : typeof isOff === 'function' && !!isOff(date, d.getDay());
     cells.push({
       date, day: d.getDate(), month: d.getMonth(), dow: d.getDay(),
       cls: r?.cls || (off ? 'off' : ''),
